@@ -6330,6 +6330,40 @@ export function aggregateOnlyCostUSD(projects: ProjectSummary[]): number {
   return total
 }
 
+/// Paperclip records each agent run itself (src/providers/paperclip.ts), and the
+/// Claude/Codex transcripts those runs write land in the host user's own
+/// session directories. Counting both would double the spend, so a claude or
+/// codex session Paperclip owns is dropped here and its usage shows once, under
+/// the agent. Owned = a session id a cached Paperclip run points at, or a
+/// session whose working directory is inside a Paperclip instance (covers runs
+/// not cached yet). A machine without Paperclip returns the same array.
+const PAPERCLIP_OVERLAP_PROVIDERS = new Set(['claude', 'codex'])
+
+export async function excludePaperclipOwnedSessions(projects: ProjectSummary[], providerFilter?: string): Promise<ProjectSummary[]> {
+  if (providerFilter && providerFilter !== 'all' && !PAPERCLIP_OVERLAP_PROVIDERS.has(providerFilter)) return projects
+  const { isPaperclipActive, paperclipOwnedSessionIds, paperclipInstancesDir } = await import('./providers/paperclip.js')
+  if (!isPaperclipActive()) return projects
+  const owned = await paperclipOwnedSessionIds()
+  const instances = paperclipInstancesDir().replace(/\\/g, '/').toLowerCase()
+  const isOwned = (session: SessionSummary): boolean => {
+    const provider = session.turns[0]?.assistantCalls[0]?.provider
+    if (!provider || !PAPERCLIP_OVERLAP_PROVIDERS.has(provider)) return false
+    if (owned.has(session.sessionId)) return true
+    const cwd = session.workingDirectory?.replace(/\\/g, '/').toLowerCase()
+    return !!cwd && cwd.startsWith(instances + '/')
+  }
+  let changed = false
+  const out: ProjectSummary[] = []
+  for (const project of projects) {
+    const kept = project.sessions.filter(sess => !isOwned(sess))
+    if (kept.length === project.sessions.length) { out.push(project); continue }
+    changed = true
+    if (kept.length === 0 && !(project.subagentAnchors?.length)) continue
+    out.push(summarizeProject(project.project, project.projectPath, kept, [...(project.subagentAnchors ?? [])]))
+  }
+  return changed ? out.sort((a, b) => b.totalCostUSD - a.totalCostUSD) : projects
+}
+
 /// `includeAggregateOnly` is the WRITE-side opt-out. The session cache and the
 /// durable daily cache must keep sealing the gateway slice — it can never be
 /// re-fetched for a past day — so the cache writer, and the aggregator paths
@@ -6343,7 +6377,9 @@ export function parseAllSessions(
   providerFilter?: string,
   opts?: { includeAggregateOnly?: boolean },
 ): Promise<ProjectSummary[]> {
-  const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter).then(applyCodexSessionNames)
+  const parsed = parseAllSessionsUnfiltered(dateRange, providerFilter)
+    .then(applyCodexSessionNames)
+    .then(projects => excludePaperclipOwnedSessions(projects, providerFilter))
   if (opts?.includeAggregateOnly === true) return parsed
   return parsed.then(projects => excludeAggregateOnlyProjects(projects, providerFilter))
 }

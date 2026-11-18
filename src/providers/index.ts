@@ -116,6 +116,21 @@ let cursorAgentLoadAttempted = false
 let crushProvider: Provider | null = null
 let crushLoadAttempted = false
 
+let paperclipProvider: Provider | null = null
+let paperclipLoadAttempted = false
+
+async function loadPaperclip(): Promise<Provider | null> {
+  if (paperclipLoadAttempted) return paperclipProvider
+  paperclipLoadAttempted = true
+  try {
+    const { paperclip } = await import('./paperclip.js')
+    paperclipProvider = paperclip
+    return paperclip
+  } catch {
+    return null
+  }
+}
+
 let vercelGatewayProvider: Provider | null = null
 let vercelGatewayLoadAttempted = false
 
@@ -201,7 +216,7 @@ const coreProviders: Provider[] = [claude, cline, clineCli, codewhale, codebuff,
 
 // Lazily loaded providers, listed by name so --provider validation works even
 // when an optional module fails to load. Must stay in sync with getAllProviders.
-const lazyProviderNames = ['antigravity', 'forge', 'goose', 'cursor', 'opencode', 'cursor-agent', 'crush', 'warp', 'vercel-gateway', 'zcode', 'zed']
+const lazyProviderNames = ['antigravity', 'forge', 'goose', 'cursor', 'opencode', 'cursor-agent', 'crush', 'warp', 'vercel-gateway', 'paperclip', 'zcode', 'zed']
 
 // Display names for lazy providers. Must match the `displayName` on the
 // loaded Provider object; `providerDisplayName` + getAllProviders() test
@@ -216,6 +231,7 @@ const lazyProviderDisplayNames: Record<string, string> = {
   crush: 'Crush',
   warp: 'Warp',
   'vercel-gateway': 'Vercel AI Gateway',
+  paperclip: 'Paperclip',
   zcode: 'ZCode',
   zed: 'Zed',
 }
@@ -239,8 +255,8 @@ export function allProviderNames(): readonly string[] {
 }
 
 export async function getAllProviders(): Promise<Provider[]> {
-  const [ag, forge, gs, cursor, opencode, cursorAgent, crush, warp, vercelGw, zc, zd] = await Promise.all([
-    loadAntigravity(), loadForge(), loadGoose(), loadCursor(), loadOpenCode(), loadCursorAgent(), loadCrush(), loadWarp(), loadVercelGateway(), loadZcode(), loadZed(),
+  const [ag, forge, gs, cursor, opencode, cursorAgent, crush, warp, vercelGw, paperclipP, zc, zd] = await Promise.all([
+    loadAntigravity(), loadForge(), loadGoose(), loadCursor(), loadOpenCode(), loadCursorAgent(), loadCrush(), loadWarp(), loadVercelGateway(), loadPaperclip(), loadZcode(), loadZed(),
   ])
   const all = [...coreProviders]
   if (ag) all.push(ag)
@@ -252,6 +268,7 @@ export async function getAllProviders(): Promise<Provider[]> {
   if (crush) all.push(crush)
   if (warp) all.push(warp)
   if (vercelGw) all.push(vercelGw)
+  if (paperclipP) all.push(paperclipP)
   if (zc) all.push(zc)
   if (zd) all.push(zd)
   return all
@@ -358,6 +375,10 @@ export async function getProvider(name: string): Promise<Provider | undefined> {
   if (name === 'vercel-gateway') {
     const vg = await loadVercelGateway()
     return vg ?? undefined
+  }
+  if (name === 'paperclip') {
+    const pc = await loadPaperclip()
+    return pc ?? undefined
   }
   if (name === 'zcode') {
     const z = await loadZcode()

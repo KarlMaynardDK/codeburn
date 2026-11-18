@@ -339,6 +339,7 @@ export const PROVIDER_ENV_VARS: Record<string, string[]> = {
   // !readOnly), so an undeclared credential would keep serving the previous
   // account's usage after a swap — the exact #920 defect.
   'vercel-gateway': ['AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN'],
+  paperclip: ['PAPERCLIP_API', 'PAPERCLIP_API_KEY', 'PAPERCLIP_HOME'],
 }
 
 // Names of providers whose cache entries are never evicted when source files
@@ -383,7 +384,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // cached calls regain the commands compaction used to drop.
   // thinking-tokens-v1: reasoningTokens is read from usage.output_tokens_details,
   // so cached calls regain their thinking share of the output.
-  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1',
+  claude: 'advisor-usage-v1-skills-rich-capture-v1-cross-provider-pr-v1-session-lineage-capture-v1-queued-human-prompts-v1-per-call-cwd-v1-streamed-tool-blocks-v1-powershell-shell-tool-v1-thinking-tokens-v1-paperclip-overlap-v1',
   cline: 'worktree-project-grouping-v1',
   // reported-cost-v1: the CLI reports its own per-message cost, so entries
   // cached before cline-cli joined the reported-cost allowlist in parser.ts
@@ -441,7 +442,7 @@ export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
   // mcp-cli-command-v1: mcp-cli counts only in command position, so cached
   // fake mcp__ tools from commit messages or echoes re-parse away.
   // Compose every suffix so cached sessions receive all accounting fixes.
-  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1',
+  codex: 'mcp-attribution-v5-est-cost-active-timing-mcp-wait-rich-capture-v1-cross-provider-pr-v1-session-meta-model-v1-session-meta-fields-v1-codex-pricing-v1-codex-tps-v1-codex-mcp-skills-v1-activity-price-v1-fork-replay-burst-v1-codex-token-usage-record-v1-codex-priority-tier-v1-codex-auto-review-date-v1-codex-flex-reserve-v1-codex-fork-mask-v1-native-tool-events-v1-mcp-cli-command-v1-paperclip-overlap-v1',
   // reported-cost-v1: cached Crush calls stored costUSD: undefined and must
   // re-parse to keep the recorded session cost.
   crush: 'reported-cost-v1',

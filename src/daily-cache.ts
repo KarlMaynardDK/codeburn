@@ -370,7 +370,11 @@ import type { DateRange, ProjectSummary } from './types.js'
 // PENDING_REDERIVE_PROVIDER_VERSIONS entry is needed. 77 is the generation
 // both 0.9.27 upgrade paths converge on; no-zstd Nodes can no longer run since
 // the 22.15 floor.
-export const DAILY_CACHE_VERSION = 77
+// v78: Paperclip agent runs are read from Paperclip's own records, and the claude
+// and codex sessions those runs wrote are dropped so their usage counts once,
+// under the agent. That removes calls from days finalized before the provider
+// existed, so claude and codex join PENDING_REDERIVE_PROVIDER_VERSIONS at 78.
+export const DAILY_CACHE_VERSION = 78
 const MIN_SUPPORTED_VERSION = 28
 
 /// Providers whose per-day CALL COUNT means something different at
@@ -398,9 +402,12 @@ const PENDING_REDERIVE_PROVIDER_VERSIONS: Readonly<Record<string, number>> = {
   // move one call across midnight. 75: chat sessions that also ran on the
   // agent host are no longer counted from the journal.
   copilot: 75,
+  // 78: sessions Paperclip owns are no longer counted under claude.
+  claude: 78,
   // Codex response records replace stale/zero token_count twins and can
   // legitimately reduce counts as well as recover missing usage.
-  codex: 43,
+  // 78: sessions Paperclip owns are no longer counted under codex.
+  codex: 78,
   // 31: a v30 file may have been written by #1132's accounting, which never
   // carried the Hermes cost contract. 33: day.models is keyed by route, and a
   // v32 Hermes day cannot know which of its rows went through
