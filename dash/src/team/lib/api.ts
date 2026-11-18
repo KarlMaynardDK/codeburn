@@ -172,6 +172,8 @@ export type PersonRow = Extras & {
   cache_read_ratio: number
   top_model?: string | null
   trend: number[]
+  /** 'agent' for a member a fleet device reports (a Paperclip agent), else a person. */
+  kind?: 'agent' | 'person'
   last_seen?: string | null
   /** Latest date any of the person's devices reported its data complete through. */
   data_through?: string | null

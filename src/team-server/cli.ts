@@ -55,6 +55,18 @@ function printSetupLines(url: string, token: string, steps: ReturnType<typeof po
   process.stdout.write(`\nSetup, upgrade and uninstall help: ${base}/help\n`)
 }
 
+/** The commands that connect a host to a fleet, printed after add-fleet and rotate-enrollment. */
+function printFleetSetupLines(url: string, token: string, source: string): void {
+  const base = url.replace(/\/$/, '')
+  process.stdout.write(`On the ${source} host, with CodeBurn installed:
+  codeburn sync fleet setup ${base} --token ${token} --source ${source} --auto
+  codeburn sync fleet push --since all
+  codeburn sync fleet status
+
+--auto also pushes on a schedule (daily; use --auto hourly for hourly). Leave it off to push by hand.
+`)
+}
+
 export function registerTeamCommands(program: Command): void {
   const team = program
     .command('team')
@@ -139,16 +151,37 @@ export function registerTeamCommands(program: Command): void {
       } catch (err) { fail(err) }
     })
 
-  storeOpts(admin.command('list').description('List people and their devices'))
+  storeOpts(admin
+    .command('add-fleet')
+    .description('Create a fleet (one credential that reports for many members, such as Paperclip agents) and print a one-time enrollment token')
+    .requiredOption('--name <name>', 'Fleet name, e.g. "Paperclip"')
+    .option('--team <team>', 'Team its members belong to', 'Agents')
+    .option('--source <source>', 'What reports through it (paperclip)', 'paperclip')
+    .option('--url <url>', 'Server URL to put in the setup lines (default: public_url from config, else http://127.0.0.1:8787)'))
+    .action(async (opts: StoreFlags & { name: string; team: string; source: string; url?: string }) => {
+      try {
+        await withStore(opts, async store => {
+          const r = await store.addFleet({ name: opts.name, team: opts.team, source: opts.source })
+          if ('error' in r) { process.stderr.write(`codeburn team: invalid ${r.error.replace('invalid_', '')}\n`); process.exitCode = 1; return }
+          process.stdout.write(`Created fleet ${r.fleet.name} (${r.fleet.id}). Each member it reports becomes a person in team "${r.fleet.team}". The token is single-use and expires in 7 days.\n\n`)
+          process.stdout.write(`Enrollment token: ${r.enrollmentToken}\n\n`)
+          printFleetSetupLines(await setupUrl(opts), r.enrollmentToken, r.fleet.source)
+        })
+      } catch (err) { fail(err) }
+    })
+
+  storeOpts(admin.command('list').description('List people, fleets and their devices'))
     .action(async (opts: StoreFlags) => {
       try {
         await withStore(opts, async store => {
           const people = await store.listPeople()
-          if (people.length === 0) { process.stdout.write('No people yet. Use `codeburn team admin add-person`.\n'); return }
+          const fleets = await store.listFleets()
+          if (people.length === 0 && fleets.length === 0) { process.stdout.write('No people yet. Use `codeburn team admin add-person`.\n'); return }
+          for (const f of fleets) process.stdout.write(`${f.id}  FLEET ${f.name}  [${f.team}]  source ${f.source}  ${f.members} members, ${f.devices} devices${f.revoked_at ? '  REVOKED' : ''}\n`)
           const grants = await store.listTeamAdmins()
           for (const p of people) {
             const admins = grants[p.id]
-            process.stdout.write(`${p.id}  ${p.name}${p.email ? ` <${p.email}>` : ''}${p.team ? `  [${p.team}]` : ''}${admins?.length ? `  TEAM ADMIN of ${admins.join(', ')}` : ''}${p.revoked_at ? '  REVOKED' : ''}\n`)
+            process.stdout.write(`${p.id}  ${p.name}${p.email ? ` <${p.email}>` : ''}${p.team ? `  [${p.team}]` : ''}${admins?.length ? `  TEAM ADMIN of ${admins.join(', ')}` : ''}${p.fleet_id ? `  AGENT of ${p.fleet_id}` : ''}${p.revoked_at ? '  REVOKED' : ''}\n`)
             for (const d of p.devices) {
               process.stdout.write(`    ${d.id}  ${d.label ?? '(no label)'}  last seen ${d.last_seen ?? 'never'}  client ${d.client_version ?? 'unknown'}${d.revoked_at ? '  REVOKED' : ''}\n`)
             }
@@ -157,24 +190,32 @@ export function registerTeamCommands(program: Command): void {
       } catch (err) { fail(err) }
     })
 
-  storeOpts(admin.command('revoke <id>').description('Revoke a person (all devices) or a single device by id'))
+  storeOpts(admin.command('revoke <id>').description('Revoke a person (all devices), a fleet (all its devices) or a single device by id'))
     .action(async (id: string, opts: StoreFlags) => {
       try {
         await withStore(opts, async store => {
           const kind = await store.revoke(id)
-          if (!kind) { process.stderr.write(`codeburn team: no active person or device with id ${id}\n`); process.exitCode = 1; return }
+          if (!kind) { process.stderr.write(`codeburn team: no active person, fleet or device with id ${id}\n`); process.exitCode = 1; return }
           process.stdout.write(`Revoked ${kind} ${id}. Its credentials now receive 401.\n`)
         })
       } catch (err) { fail(err) }
     })
 
   storeOpts(admin
-    .command('rotate-enrollment <person-id>')
+    .command('rotate-enrollment <person-or-fleet-id>')
     .description('Invalidate unused enrollment tokens and print a fresh one')
     .option('--url <url>', 'Server URL to put in the setup lines (default: public_url from config, else http://127.0.0.1:8787)'))
     .action(async (personId: string, opts: StoreFlags & { url?: string }) => {
       try {
         await withStore(opts, async store => {
+          if (personId.startsWith('f_')) {
+            const fleetToken = await store.rotateFleetEnrollment(personId)
+            if (!fleetToken) { process.stderr.write(`codeburn team: no active fleet with id ${personId}\n`); process.exitCode = 1; return }
+            process.stdout.write(`Enrollment token: ${fleetToken}\n\n`)
+            const fleet = (await store.listFleets()).find(f => f.id === personId)
+            printFleetSetupLines(await setupUrl(opts), fleetToken, fleet?.source ?? 'paperclip')
+            return
+          }
           const token = await store.rotateEnrollment(personId)
           if (!token) { process.stderr.write(`codeburn team: no active person with id ${personId}\n`); process.exitCode = 1; return }
           process.stdout.write(`Enrollment token: ${token}

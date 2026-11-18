@@ -26,7 +26,7 @@ export function newId(prefix: string): string {
   return prefix + randomBytes(8).toString('hex')
 }
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /**
  * Span columns added in schema v2, with their defaults. Spans stored before v2 read as zero, empty or
@@ -109,6 +109,20 @@ function migrationV5(real: string, int: string): string[] {
   ]
 }
 
+/**
+ * Statements that move a v5 database to v6: fleets. A fleet is one device credential that reports for many members
+ * (the agents of a Paperclip host). Its enrollments and devices have person_id '' and a fleet_id; each member is an
+ * ordinary people row with fleet_id and the member's id on the fleet's side (external_id). fleets comes from schemaStatements.
+ */
+async function migrationV6(q: Querier, kind: Db['kind']): Promise<void> {
+  const has = async (table: string, column: string) => (kind === 'postgres'
+    ? await q.all(`SELECT 1 AS x FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`, [table, column])
+    : await q.all(`SELECT 1 AS x FROM pragma_table_info(?) WHERE name = ?`, [table, column])).length > 0
+  for (const [table, column] of [['enrollments', 'fleet_id'], ['devices', 'fleet_id'], ['people', 'fleet_id'], ['people', 'external_id']] as const) {
+    if (!(await has(table, column))) await q.all(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
+  }
+}
+
 /** Statements that move a v2 database to v3: the CLI version each device last reported. */
 function migrationV3(): string[] {
   return [`ALTER TABLE devices ADD COLUMN client_version TEXT`]
@@ -118,9 +132,10 @@ function migrationV3(): string[] {
 export function schemaStatements(real: string, int: string): string[] {
   return [
     `CREATE TABLE IF NOT EXISTS schema_version (version ${int} NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, team TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT)`,
-    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, cred_hash TEXT NOT NULL UNIQUE, label TEXT, client_device_id TEXT, created_at TEXT NOT NULL, last_seen TEXT, revoked_at TEXT, coverage_through TEXT, client_version TEXT)`,
-    `CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, person_id TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, team TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, fleet_id TEXT, external_id TEXT)`,
+    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, cred_hash TEXT NOT NULL UNIQUE, label TEXT, client_device_id TEXT, created_at TEXT NOT NULL, last_seen TEXT, revoked_at TEXT, coverage_through TEXT, client_version TEXT, fleet_id TEXT)`,
+    `CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, person_id TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, fleet_id TEXT)`,
+    `CREATE TABLE IF NOT EXISTS fleets (id TEXT PRIMARY KEY, name TEXT NOT NULL, team TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT)`,
     // Teams a person may see and manage as a team admin. Additive: older servers ignore it.
     `CREATE TABLE IF NOT EXISTS team_admins (person_id TEXT NOT NULL, team TEXT NOT NULL, PRIMARY KEY (person_id, team))`,
     `CREATE TABLE IF NOT EXISTS viewers (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, revoked_at TEXT)`,
@@ -163,6 +178,9 @@ export async function migrate(db: Db): Promise<void> {
     if (from < 3) for (const stmt of migrationV3()) await q.all(stmt)
     if (from < 4) for (const stmt of migrationV4(int, from)) await q.all(stmt)
     if (from < 5) for (const stmt of migrationV5(real, int)) await q.all(stmt)
+    if (from < 6) await migrationV6(q, db.kind)
+    // After the migrations: on an older database the column exists only once migrationV6 has run. NULLs never collide.
+    await q.all(`CREATE UNIQUE INDEX IF NOT EXISTS people_fleet_member ON people (fleet_id, external_id)`)
     if (!stored) await q.all('INSERT INTO schema_version (version) VALUES (?)', [SCHEMA_VERSION])
     else if (from < SCHEMA_VERSION) await q.all('UPDATE schema_version SET version = ?', [SCHEMA_VERSION])
   })
@@ -194,6 +212,11 @@ export function cleanProjectNames(input: string[]): string[] | null {
   }
   return [...out]
 }
+
+export interface Fleet { id: string; name: string; team: string; source: string; revoked_at: string | null }
+
+/** Members one fleet may hold, so a misbehaving fleet device can't create people without bound. */
+export const MAX_FLEET_MEMBERS = 1000
 
 export interface Person { id: string; name: string; email: string; team: string; revoked_at: string | null }
 
@@ -399,6 +422,8 @@ export class Store {
   }
 
   async peopleByEmail(email: string): Promise<Array<{ id: string; revoked_at: string | null }>> {
+    // People created without an email (and fleet members) store ''; an empty address never identifies anyone.
+    if (!email.trim()) return []
     const rows = await this.all('SELECT id, revoked_at FROM people WHERE lower(email) = ?', [email.trim().toLowerCase()])
     return rows.map(r => ({ id: r.id as string, revoked_at: r.revoked_at ?? null }))
   }
@@ -485,49 +510,135 @@ export class Store {
     }
   }
 
-  /** Atomically consumes a one-time token and mints a device credential. */
-  async enroll(token: string, label: string | null, clientDeviceId: string | null): Promise<{ credential: string; device_id: string; person: { name: string; email: string } } | null> {
+  /**
+   * Atomically consumes a one-time token and mints a device credential. A fleet token mints a fleet device, whose
+   * response names the fleet instead of a person.
+   */
+  async enroll(token: string, label: string | null, clientDeviceId: string | null):
+    Promise<{ credential: string; device_id: string; person: { name: string; email: string } } | { credential: string; device_id: string; fleet: { name: string } } | null> {
     const now = nowIso()
     return this.db.tx(async q => {
       const used = await q.all(
         `UPDATE enrollments SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-         AND person_id IN (SELECT id FROM people WHERE revoked_at IS NULL) RETURNING person_id`,
+         AND (person_id IN (SELECT id FROM people WHERE revoked_at IS NULL)
+              OR fleet_id IN (SELECT id FROM fleets WHERE revoked_at IS NULL)) RETURNING person_id, fleet_id`,
         [now, sha256hex(token), now])
       if (used.length === 0) return null
       const personId = used[0]!.person_id as string
+      const fleetId = (used[0]!.fleet_id as string | null) ?? null
       const credential = newSecret('cbd_')
       const deviceId = newId('d_')
-      await q.all('INSERT INTO devices (id, person_id, cred_hash, label, client_device_id, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [deviceId, personId, sha256hex(credential), label, clientDeviceId, now, now])
+      await q.all('INSERT INTO devices (id, person_id, cred_hash, label, client_device_id, created_at, last_seen, fleet_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [deviceId, fleetId ? '' : personId, sha256hex(credential), label, clientDeviceId, now, now, fleetId])
+      if (fleetId) {
+        const fleet = (await q.all('SELECT name FROM fleets WHERE id = ?', [fleetId]))[0]!
+        return { credential, device_id: deviceId, fleet: { name: fleet.name as string } }
+      }
       const person = (await q.all('SELECT name, email FROM people WHERE id = ?', [personId]))[0]!
       return { credential, device_id: deviceId, person: { name: person.name as string, email: person.email as string } }
     })
   }
 
-  /** Authenticates a device credential and stamps last_seen, plus the CLI version the device reports (when it sends one). */
-  async authenticateDevice(credential: string, clientVersion?: string | null): Promise<{ deviceId: string; personId: string } | null> {
+  // ---- fleets ----
+
+  /** A fleet: one credential that reports for many members. Returns its first enrollment token. */
+  async addFleet(f: { name: string; team: string; source: string }, tokenTtlMs = WEEK_MS):
+    Promise<{ fleet: Fleet; enrollmentToken: string } | { error: 'invalid_name' | 'invalid_team' | 'invalid_source' }> {
+    const name = cleanName(f.name)
+    if (!name) return { error: 'invalid_name' }
+    const team = canonicalTeam(f.team, await this.distinctTeams())
+    if (!team) return { error: 'invalid_team' }
+    const source = f.source.trim().toLowerCase()
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(source)) return { error: 'invalid_source' }
+    const id = newId('f_')
+    await this.all('INSERT INTO fleets (id, name, team, source, created_at) VALUES (?, ?, ?, ?, ?)', [id, name, team, source, nowIso()])
+    const enrollmentToken = await this.createFleetEnrollment(id, tokenTtlMs)
+    return { fleet: { id, name, team, source, revoked_at: null }, enrollmentToken }
+  }
+
+  private async createFleetEnrollment(fleetId: string, ttlMs: number): Promise<string> {
+    const token = newSecret('cbe_')
+    await this.all("INSERT INTO enrollments (token_hash, person_id, expires_at, fleet_id) VALUES (?, '', ?, ?)",
+      [sha256hex(token), new Date(Date.now() + ttlMs).toISOString(), fleetId])
+    return token
+  }
+
+  /** Invalidates unused tokens of a fleet and issues a fresh one. Null when the fleet is unknown or revoked. */
+  async rotateFleetEnrollment(fleetId: string, ttlMs = WEEK_MS): Promise<string | null> {
+    if ((await this.all('SELECT id FROM fleets WHERE id = ? AND revoked_at IS NULL', [fleetId])).length === 0) return null
+    await this.all('DELETE FROM enrollments WHERE fleet_id = ? AND used_at IS NULL', [fleetId])
+    return this.createFleetEnrollment(fleetId, ttlMs)
+  }
+
+  async listFleets(): Promise<Array<Fleet & { members: number; devices: number }>> {
+    const fleets = await this.all('SELECT id, name, team, source, revoked_at FROM fleets ORDER BY created_at, id')
+    const members = await this.all('SELECT fleet_id, COUNT(*) AS n FROM people WHERE fleet_id IS NOT NULL AND revoked_at IS NULL GROUP BY fleet_id')
+    const devices = await this.all('SELECT fleet_id, COUNT(*) AS n FROM devices WHERE fleet_id IS NOT NULL AND revoked_at IS NULL GROUP BY fleet_id')
+    const count = (rows: Row[], id: string) => Number(rows.find(r => r.fleet_id === id)?.n ?? 0)
+    return fleets.map(f => ({ id: f.id, name: f.name, team: f.team, source: f.source, revoked_at: f.revoked_at ?? null, members: count(members, f.id), devices: count(devices, f.id) }))
+  }
+
+  /**
+   * The person a fleet member is, created on first sight. The name follows what the fleet reports and the team is the
+   * fleet's. Null when that member was revoked (a revoked agent is never recreated), the fleet is gone, the name is
+   * unusable, or the fleet already holds MAX_FLEET_MEMBERS members.
+   */
+  async resolveFleetMember(fleetId: string, externalId: string, name: string): Promise<string | null> {
+    const display = cleanName(name)
+    if (!display) return null
+    return this.db.tx(async q => {
+      if (this.db.kind === 'postgres') await q.all('SELECT pg_advisory_xact_lock(7205)')
+      const fleet = (await q.all('SELECT team FROM fleets WHERE id = ? AND revoked_at IS NULL', [fleetId]))[0]
+      if (!fleet) return null
+      const found = (await q.all('SELECT id, name, revoked_at FROM people WHERE fleet_id = ? AND external_id = ?', [fleetId, externalId]))[0]
+      if (found) {
+        if (found.revoked_at) return null
+        if (found.name !== display) await q.all('UPDATE people SET name = ? WHERE id = ?', [display, found.id])
+        return found.id as string
+      }
+      const [c] = await q.all('SELECT COUNT(*) AS n FROM people WHERE fleet_id = ?', [fleetId])
+      if (Number(c?.n ?? 0) >= MAX_FLEET_MEMBERS) return null
+      const id = newId('p_')
+      // An empty email keeps agents out of email matching (SSO sign-in, self-registration).
+      await q.all('INSERT INTO people (id, name, email, team, created_at, fleet_id, external_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, display, '', fleet.team, nowIso(), fleetId, externalId])
+      return id
+    })
+  }
+
+  /** Authenticates a device credential and stamps last_seen, plus the CLI version the device reports (when it sends one). A fleet device has personId '' and a fleetId. */
+  async authenticateDevice(credential: string, clientVersion?: string | null): Promise<{ deviceId: string; personId: string; fleetId?: string } | null> {
     if (!credential.startsWith('cbd_')) return null
     const rows = await this.all(
-      `SELECT d.id AS device_id, d.person_id AS person_id FROM devices d JOIN people p ON p.id = d.person_id
-       WHERE d.cred_hash = ? AND d.revoked_at IS NULL AND p.revoked_at IS NULL`, [sha256hex(credential)])
+      `SELECT d.id AS device_id, d.person_id AS person_id, d.fleet_id AS fleet_id FROM devices d
+       WHERE d.cred_hash = ? AND d.revoked_at IS NULL
+         AND ((d.fleet_id IS NULL AND d.person_id IN (SELECT id FROM people WHERE revoked_at IS NULL))
+              OR d.fleet_id IN (SELECT id FROM fleets WHERE revoked_at IS NULL))`, [sha256hex(credential)])
     if (rows.length === 0) return null
     if (clientVersion) await this.all('UPDATE devices SET last_seen = ?, client_version = ? WHERE id = ?', [nowIso(), clientVersion, rows[0]!.device_id])
     else await this.all('UPDATE devices SET last_seen = ? WHERE id = ?', [nowIso(), rows[0]!.device_id])
-    return { deviceId: rows[0]!.device_id as string, personId: rows[0]!.person_id as string }
+    const fleetId = (rows[0]!.fleet_id as string | null) ?? undefined
+    return { deviceId: rows[0]!.device_id as string, personId: rows[0]!.person_id as string, ...(fleetId ? { fleetId } : {}) }
   }
 
-  async listPeople(): Promise<Array<Person & { devices: Array<{ id: string; label: string | null; last_seen: string | null; revoked_at: string | null; client_version: string | null }> }>> {
-    const people = await this.all('SELECT id, name, email, team, revoked_at FROM people ORDER BY created_at, id')
+  async listPeople(): Promise<Array<Person & { fleet_id: string | null; devices: Array<{ id: string; label: string | null; last_seen: string | null; revoked_at: string | null; client_version: string | null }> }>> {
+    const people = await this.all('SELECT id, name, email, team, revoked_at, fleet_id FROM people ORDER BY created_at, id')
     const devices = await this.all('SELECT id, person_id, label, last_seen, revoked_at, client_version FROM devices ORDER BY created_at, id')
     return people.map(p => ({
-      id: p.id, name: p.name, email: p.email, team: p.team, revoked_at: p.revoked_at ?? null,
+      id: p.id, name: p.name, email: p.email, team: p.team, revoked_at: p.revoked_at ?? null, fleet_id: p.fleet_id ?? null,
       devices: devices.filter(d => d.person_id === p.id).map(d => ({ id: d.id, label: d.label ?? null, last_seen: d.last_seen ?? null, revoked_at: d.revoked_at ?? null, client_version: d.client_version ?? null })),
     }))
   }
 
   /** Revokes a person (and implicitly all their devices) or a single device. */
-  async revoke(id: string): Promise<'person' | 'device' | null> {
+  async revoke(id: string): Promise<'person' | 'device' | 'fleet' | null> {
     const now = nowIso()
+    const f = await this.all('UPDATE fleets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id', [now, id])
+    if (f.length > 0) {
+      await this.all('DELETE FROM enrollments WHERE fleet_id = ? AND used_at IS NULL', [id])
+      await this.all('UPDATE devices SET revoked_at = ? WHERE fleet_id = ? AND revoked_at IS NULL', [now, id])
+      return 'fleet'
+    }
     const p = await this.all('UPDATE people SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id', [now, id])
     if (p.length > 0) {
       await this.all('DELETE FROM enrollments WHERE person_id = ? AND used_at IS NULL', [id])

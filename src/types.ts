@@ -283,6 +283,8 @@ export type SessionSummary = {
   agentName?: string
   /// OMP nested-agent session-header timestamp.
   agentStartedAt?: string
+  /// Provider-side id of the member this session belongs to (a Paperclip agent id); see SessionSource.memberId.
+  memberId?: string
   /// Claude Code only: for a sidechain (subagent) transcript, the id of the
   /// session that spawned it (the transcript's internal `sessionId`, which is the
   /// parent, cross-checked against the owning directory). Lets by-PR attribution

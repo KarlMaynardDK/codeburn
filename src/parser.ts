@@ -3949,6 +3949,7 @@ export async function parseProviderSources(
         const sourceAgentMetadata = {
           ...(source.agentName ? { agentName: source.agentName } : {}),
           ...(source.agentStartedAt ? { agentStartedAt: source.agentStartedAt } : {}),
+          ...(source.memberId ? { memberId: source.memberId } : {}),
         }
 
         // Store/merge parsed turns into the cache.
@@ -4442,7 +4443,7 @@ export async function parseProviderSources(
 
   // Query-time: derive SessionSummary from all cached turns.
   // Uses seenKeys (shared across providers) for cross-provider dedup.
-  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; source?: SessionSourceMetadata }>()
+  const sessionMap = new Map<string, { project: string; projectPath?: string; workingDirectory?: string; turns: ClassifiedTurn[]; prLinks?: Set<string>; title?: string; lineage?: SessionLineage; agentName?: string; agentStartedAt?: string; memberId?: string; source?: SessionSourceMetadata }>()
 
   for (const source of servedSources) {
     const cachedFile = section.files[source.path]
@@ -4520,6 +4521,7 @@ export async function parseProviderSources(
         if (!existing.lineage && cachedFile.lineage) existing.lineage = cachedFile.lineage
         if (!existing.agentName && cachedFile.agentName) existing.agentName = cachedFile.agentName
         if (!existing.agentStartedAt && cachedFile.agentStartedAt) existing.agentStartedAt = cachedFile.agentStartedAt
+        if (!existing.memberId && cachedFile.memberId) existing.memberId = cachedFile.memberId
         if (!existing.source && sourceMetadata) existing.source = sourceMetadata
       } else {
         sessionMap.set(key, {
@@ -4532,6 +4534,7 @@ export async function parseProviderSources(
           ...(cachedFile.lineage ? { lineage: cachedFile.lineage } : {}),
           ...(cachedFile.agentName ? { agentName: cachedFile.agentName } : {}),
           ...(cachedFile.agentStartedAt ? { agentStartedAt: cachedFile.agentStartedAt } : {}),
+          ...(cachedFile.memberId ? { memberId: cachedFile.memberId } : {}),
           ...(sourceMetadata ? { source: sourceMetadata } : {}),
         })
       }
@@ -4743,7 +4746,7 @@ export async function parseProviderSources(
   // (first projectPath wins) before mergeProjectsByCrossProviderKey could see
   // distinct abs identities.
   const projectMap = new Map<string, { project: string; projectPath?: string; sessions: SessionSummary[] }>()
-  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, agentName, agentStartedAt, source }] of sessionMap) {
+  for (const [key, { project, projectPath, workingDirectory, turns, prLinks, title, lineage, agentName, agentStartedAt, memberId, source }] of sessionMap) {
     const sessionId = key.split(':')[1] ?? key
     const assembledTurns = providerName === 'copilot'
       ? foldCopilotSupplementaryTurns(sessionId, turns, copilotRecon?.supplementaryStoreKeys)
@@ -4760,6 +4763,7 @@ export async function parseProviderSources(
     if (lineage) session.lineage = lineage
     if (agentName) session.agentName = agentName
     if (agentStartedAt) session.agentStartedAt = agentStartedAt
+    if (memberId) session.memberId = memberId
     // Supplementary-only sessions (e.g. a rollup with no per-turn calls) have
     // apiCalls 0 by design but their tokens/cost are real and must serve.
     if (session.apiCalls > 0 || session.totalCostUSD > 0 || session.totalInputTokens + session.totalOutputTokens + session.totalCacheReadTokens + session.totalCacheWriteTokens + session.totalReasoningTokens > 0) {
@@ -5217,6 +5221,7 @@ function carryLinkageFields(rebuilt: SessionSummary, original: SessionSummary): 
   if (original.agentType) rebuilt.agentType = original.agentType
   if (original.agentName) rebuilt.agentName = original.agentName
   if (original.agentStartedAt) rebuilt.agentStartedAt = original.agentStartedAt
+  if (original.memberId) rebuilt.memberId = original.memberId
   if (original.lineage) rebuilt.lineage = original.lineage
   if (original.projectSplit) rebuilt.projectSplit = original.projectSplit
 }

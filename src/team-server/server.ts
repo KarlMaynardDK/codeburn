@@ -96,6 +96,8 @@ export function discoveryDoc(config: TeamServerConfig, pkg?: ClientPackage) {
     ...(config.accept_findings ? { findings_path: '/v1/findings' } : {}),
     ...(config.accept_coaching ? { coaching_path: '/v1/coaching' } : {}),
     org_name: config.org_name,
+    // This server accepts fleet devices: one credential reporting for many members (`codeburn team admin add-fleet`).
+    fleet: true,
     ...(pkg ? { client_package: { version: pkg.version, sha256: pkg.sha256, path: pkg.path } } : {}),
   }
 }
@@ -198,6 +200,9 @@ export function createTeamServer(opts: TeamServerOptions): Server {
       const cred = bearer(req)
       const identity = cred ? await store.authenticateDevice(cred, clientVersion(req)) : null
       if (!identity) return sendJson(res, 401, { error: 'unauthorized' })
+
+      // Findings and coaching describe one person's own sessions; a fleet device has no person to attach them to.
+      if (identity.fleetId && path !== '/v1/traces') return sendJson(res, 403, { error: 'fleet_cannot_send' })
 
       if (path === '/v1/findings') {
         if (!config.accept_findings) return sendJson(res, 404, { error: 'findings_disabled' })

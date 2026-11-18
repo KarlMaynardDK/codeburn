@@ -21,6 +21,8 @@ export interface EnrollResult {
   credential: string
   deviceId?: string
   person?: { name?: string; email?: string }
+  /** Set when the token was a fleet token: this credential reports for many members. */
+  fleet?: { name?: string }
 }
 
 export async function enrollDevice(baseUrl: string, enrollPath: string, token: string): Promise<EnrollResult> {
@@ -56,9 +58,11 @@ export async function enrollDevice(baseUrl: string, enrollPath: string, token: s
     throw new EnrollError('Enrollment failed: server response had no credential')
   }
   const person = doc.person && typeof doc.person === 'object' ? doc.person as Record<string, unknown> : undefined
+  const fleet = doc.fleet && typeof doc.fleet === 'object' ? doc.fleet as Record<string, unknown> : undefined
   return {
     credential: doc.credential,
     ...(typeof doc.device_id === 'string' ? { deviceId: doc.device_id } : {}),
+    ...(fleet ? { fleet: { ...(typeof fleet.name === 'string' ? { name: fleet.name } : {}) } } : {}),
     ...(person ? {
       person: {
         ...(typeof person.name === 'string' ? { name: person.name } : {}),

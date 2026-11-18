@@ -24,6 +24,8 @@ export interface CodeburnDiscoveryDoc {
   /** Where a coaching snapshot (counts only) is uploaded, when the server accepts it. */
   coaching_path?: string
   org_name?: string
+  /** The server accepts fleet devices: one credential reporting for many members (Paperclip agents). */
+  fleet?: boolean
   /** The CLI build a team server distributes (self-hosted team servers only). */
   client_package?: ClientPackageInfo
 }
@@ -147,6 +149,7 @@ export function parseDiscoveryDoc(raw: unknown): CodeburnDiscoveryDoc {
     ...(typeof doc.findings_path === 'string' && doc.findings_path.startsWith('/') ? { findings_path: doc.findings_path } : {}),
     ...(typeof doc.coaching_path === 'string' && doc.coaching_path.startsWith('/') ? { coaching_path: doc.coaching_path } : {}),
     ...(typeof doc.org_name === 'string' && doc.org_name ? { org_name: doc.org_name.slice(0, 200) } : {}),
+    ...(doc.fleet === true ? { fleet: true } : {}),
     ...(client_package ? { client_package } : {}),
   }
 }

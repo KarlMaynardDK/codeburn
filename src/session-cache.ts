@@ -137,6 +137,7 @@ export type CachedFile = {
   // header timestamp for the menubar's per-agent activity rows.
   agentName?: string
   agentStartedAt?: string
+  memberId?: string
   // Negative-result marker: this file threw while parsing at the recorded
   // fingerprint. Cached so we don't re-read + re-throw it on every refresh; it
   // is re-parsed only when the file changes (fingerprint differs). Carries no
@@ -360,6 +361,8 @@ const FULL_LOAD_PROVIDER_NAMES: ReadonlySet<string> = new Set(['hermes', 'quickd
 // re-parse, which lands the flag too, and durable orphans now survive
 // fingerprint changes (the carry-forward in getOrCreateProviderSection).
 export const PROVIDER_PARSE_VERSIONS: Record<string, string> = {
+  // member-id-v1: each cached Paperclip session names its agent (memberId) so a fleet sync can report per agent.
+  paperclip: 'member-id-v1',
   // usage-ledger-v2: include positive ledger total remainders as output after
   // subtracting input, output, and cache tokens joined through toMessageId.
   amp: 'usage-ledger-v2',
@@ -1270,6 +1273,7 @@ function validateCachedFile(f: unknown): f is CachedFile {
     && isOptionalString(o['agentType'])
     && isOptionalString(o['agentName'])
     && isOptionalString(o['agentStartedAt'])
+    && isOptionalString(o['memberId'])
     && isOptionalBool(o['failed'])
     && isOptionalString(o['parentSessionId'])
     && isOptionalStringRecord(o['agentSpawnLinks'])

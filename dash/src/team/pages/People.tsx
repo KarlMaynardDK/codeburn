@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { MetricCard } from '@/components/MetricCard'
@@ -14,12 +15,24 @@ const when = (s?: string | null) => (s ? s.slice(0, 16).replace('T', ' ') : '-')
 
 export function People({ filters, onOpen, meta }: { filters: Filters; onOpen: (id: string) => void; meta?: Meta }) {
   const q = useQuery({ queryKey: ['people', filters], queryFn: () => getPeople(filters) })
+  const [kind, setKind] = useState<'all' | 'person' | 'agent'>('all')
   if (q.isLoading) return <Loading />
   if (q.error) return <ErrorNote error={q.error} />
-  const people = [...q.data!].sort((a, b) => b.cost - a.cost)
-  if (!people.length) return <Empty />
+  const all = [...q.data!].sort((a, b) => b.cost - a.cost)
+  if (!all.length) return <Empty />
+  const hasAgents = all.some((p) => p.kind === 'agent')
+  const people = kind === 'all' ? all : all.filter((p) => (p.kind ?? 'person') === kind)
   return (
     <div className="flex flex-col gap-4">
+      {hasAgents && (
+        <div className="flex gap-2">
+          {(['all', 'person', 'agent'] as const).map((k) => (
+            <Button key={k} onClick={() => setKind(k)} className={kind === k ? 'font-semibold' : 'opacity-70'}>
+              {k === 'all' ? 'Everyone' : k === 'person' ? 'People' : 'Agents'}
+            </Button>
+          ))}
+        </div>
+      )}
       <TablePanel
         title="People"
         filename="team-people.csv"
@@ -41,6 +54,7 @@ export function People({ filters, onOpen, meta }: { filters: Filters; onOpen: (i
           name: (
             <button type="button" className="text-primary hover:underline" onClick={() => onOpen(p.id)}>
               {p.name}
+              {p.kind === 'agent' && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">agent</span>}
             </button>
           ),
           team: p.team ?? '-',

@@ -11,7 +11,10 @@ import { join } from 'path'
 import { homedir } from 'os'
 
 const SERVICE_NAME = 'codeburn-sync'
-const ACCOUNT_NAME = 'refresh-token'
+const DEFAULT_ACCOUNT = 'refresh-token'
+
+/** File-name suffix of a non-default account (a fleet credential lives beside the person credential, never over it). */
+const fileSuffix = (account: string): string => (account === DEFAULT_ACCOUNT ? '' : '-' + account.replace(/[^a-z0-9_-]/gi, '_'))
 
 export type StorageMethod = 'keychain' | 'secret-tool' | 'dpapi' | 'file'
 
@@ -25,23 +28,25 @@ export interface CredentialStore {
 // --- macOS Keychain ---
 
 class KeychainStore implements CredentialStore {
+  constructor(private readonly account: string) {}
+
   store(token: string): void {
     // Delete existing first (add-generic-password fails if entry exists)
     try {
-      execFileSync('security', ['delete-generic-password', '-s', SERVICE_NAME, '-a', ACCOUNT_NAME], { stdio: 'pipe' })
+      execFileSync('security', ['delete-generic-password', '-s', SERVICE_NAME, '-a', this.account], { stdio: 'pipe' })
     } catch { /* may not exist */ }
 
     // Token passed as arg to execFileSync (no shell interpolation).
     // Note: still briefly visible in process args on macOS; `security` has no
     // stdin mode for -w with non-interactive use, so this is the best available.
-    execFileSync('security', ['add-generic-password', '-s', SERVICE_NAME, '-a', ACCOUNT_NAME, '-w', token], { stdio: 'pipe' })
+    execFileSync('security', ['add-generic-password', '-s', SERVICE_NAME, '-a', this.account, '-w', token], { stdio: 'pipe' })
   }
 
   retrieve(): string | null {
     try {
       const result = execFileSync(
         'security',
-        ['find-generic-password', '-s', SERVICE_NAME, '-a', ACCOUNT_NAME, '-w'],
+        ['find-generic-password', '-s', SERVICE_NAME, '-a', this.account, '-w'],
         { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
       )
       return result.trim() || null
@@ -52,7 +57,7 @@ class KeychainStore implements CredentialStore {
 
   delete(): void {
     try {
-      execFileSync('security', ['delete-generic-password', '-s', SERVICE_NAME, '-a', ACCOUNT_NAME], { stdio: 'pipe' })
+      execFileSync('security', ['delete-generic-password', '-s', SERVICE_NAME, '-a', this.account], { stdio: 'pipe' })
     } catch { /* may not exist */ }
   }
 
@@ -62,11 +67,13 @@ class KeychainStore implements CredentialStore {
 // --- Linux libsecret ---
 
 class SecretToolStore implements CredentialStore {
+  constructor(private readonly account: string) {}
+
   store(token: string): void {
     // Token passed via stdin — never appears in argv or shell string
     execFileSync(
       'secret-tool',
-      ['store', `--label=${SERVICE_NAME}`, 'service', SERVICE_NAME, 'account', ACCOUNT_NAME],
+      ['store', `--label=${SERVICE_NAME}`, 'service', SERVICE_NAME, 'account', this.account],
       { input: token, stdio: ['pipe', 'pipe', 'pipe'] }
     )
   }
@@ -75,7 +82,7 @@ class SecretToolStore implements CredentialStore {
     try {
       const result = execFileSync(
         'secret-tool',
-        ['lookup', 'service', SERVICE_NAME, 'account', ACCOUNT_NAME],
+        ['lookup', 'service', SERVICE_NAME, 'account', this.account],
         { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
       )
       return result.trim() || null
@@ -86,7 +93,7 @@ class SecretToolStore implements CredentialStore {
 
   delete(): void {
     try {
-      execFileSync('secret-tool', ['clear', 'service', SERVICE_NAME, 'account', ACCOUNT_NAME], { stdio: 'pipe' })
+      execFileSync('secret-tool', ['clear', 'service', SERVICE_NAME, 'account', this.account], { stdio: 'pipe' })
     } catch { /* may not exist */ }
   }
 
@@ -98,8 +105,8 @@ class SecretToolStore implements CredentialStore {
 class DpapiStore implements CredentialStore {
   private filePath: string
 
-  constructor() {
-    this.filePath = join(homedir(), '.config', 'codeburn', '.sync-token-dpapi')
+  constructor(account: string) {
+    this.filePath = join(homedir(), '.config', 'codeburn', '.sync-token-dpapi' + fileSuffix(account))
   }
 
   store(token: string): void {
@@ -144,8 +151,8 @@ class DpapiStore implements CredentialStore {
 class FileStore implements CredentialStore {
   private filePath: string
 
-  constructor() {
-    this.filePath = join(homedir(), '.config', 'codeburn', '.sync-token')
+  constructor(account: string) {
+    this.filePath = join(homedir(), '.config', 'codeburn', '.sync-token' + fileSuffix(account))
   }
 
   store(token: string): void {
@@ -184,20 +191,21 @@ function isCommandAvailable(cmd: string): boolean {
   }
 }
 
-export function createCredentialStore(): CredentialStore {
+/** `account` names the slot: the default is the person credential; a fleet host also keeps `fleet:paperclip`. */
+export function createCredentialStore(account: string = DEFAULT_ACCOUNT): CredentialStore {
   // Test/CI escape hatch: force the file store (respects $HOME, so tests
   // can fully isolate with a temp HOME). Without this, darwin machines
   // would hit the real login keychain during the offline test suite.
   if (process.env.CODEBURN_SYNC_TOKEN_STORE === 'file') {
-    return new FileStore()
+    return new FileStore(account)
   }
 
   if (process.platform === 'darwin') {
-    return new KeychainStore()
+    return new KeychainStore(account)
   }
 
   if (process.platform === 'win32') {
-    return new DpapiStore()
+    return new DpapiStore(account)
   }
 
   // Linux: try secret-tool, fall back to file
@@ -205,14 +213,14 @@ export function createCredentialStore(): CredentialStore {
     // Also verify the keyring daemon is running
     try {
       execFileSync('secret-tool', ['lookup', 'service', '__codeburn_probe__', 'account', '__probe__'], { stdio: 'pipe' })
-      return new SecretToolStore()
+      return new SecretToolStore(account)
     } catch (err) {
       // Exit code 1 = not found (keyring works). Other errors = keyring not running.
       if ((err as { status?: number }).status === 1) {
-        return new SecretToolStore()
+        return new SecretToolStore(account)
       }
     }
   }
 
-  return new FileStore()
+  return new FileStore(account)
 }

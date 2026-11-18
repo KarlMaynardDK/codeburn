@@ -141,15 +141,19 @@ export function cacheReadRatio(r: { input: number; cache_read: number }): number
 
 export async function people(store: Store, f: Filters) {
   const w = where(f)
-  const [roster, agg, models, perDay, seen] = await Promise.all([
-    store.all('SELECT id, name, email, team FROM people ORDER BY name, id'),
+  const [roster, agg, models, perDay, seen, fleetSeen] = await Promise.all([
+    store.all('SELECT id, name, email, team, fleet_id FROM people ORDER BY name, id'),
     store.all(`SELECT du.person_id AS id, ${SUMS}, ${EXTRA_SUMS} ${FROM} WHERE ${w.sql} GROUP BY du.person_id`, w.params),
     store.all(`SELECT du.person_id AS id, du.model AS model, SUM(du.cost_usd) AS cost ${FROM} WHERE ${w.sql} GROUP BY du.person_id, du.model`, w.params),
     store.all(`SELECT du.person_id AS id, du.day AS day, SUM(du.cost_usd) AS cost ${FROM} WHERE ${w.sql} GROUP BY du.person_id, du.day`, w.params),
-    store.all(`SELECT person_id AS id, MAX(last_seen) AS last_seen, MAX(CASE WHEN revoked_at IS NULL THEN coverage_through END) AS data_through FROM devices GROUP BY person_id`),
+    store.all(`SELECT person_id AS id, MAX(last_seen) AS last_seen, MAX(CASE WHEN revoked_at IS NULL THEN coverage_through END) AS data_through FROM devices WHERE fleet_id IS NULL GROUP BY person_id`),
+    // An agent has no device of its own: it was last seen when its fleet's device last reported.
+    store.all(`SELECT fleet_id AS id, MAX(last_seen) AS last_seen, MAX(CASE WHEN revoked_at IS NULL THEN coverage_through END) AS data_through FROM devices WHERE fleet_id IS NOT NULL GROUP BY fleet_id`),
   ])
   const aggBy = new Map<string, Row>(agg.map(r => [r.id, r]))
   const seenBy = new Map<string, Row>(seen.map(r => [r.id, r]))
+  const fleetSeenBy = new Map<string, Row>(fleetSeen.map(r => [r.id, r]))
+  const seenFor = (p: Row) => (p.fleet_id ? fleetSeenBy.get(p.fleet_id) : seenBy.get(p.id))
   const days = daysBetween(f.from, f.to)
   const topModel = new Map<string, { m: string; c: number }>()
   for (const r of models) {
@@ -168,13 +172,13 @@ export async function people(store: Store, f: Filters) {
       const row = { cost: n(a.cost), input: n(a.input), output: n(a.output), cache_read: n(a.cache_read), cache_write: n(a.cache_write), calls: n(a.calls) }
       const x = extras(a)
       return {
-        id: p.id, name: p.name, email: p.email, team: p.team, ...row, ...x,
+        id: p.id, name: p.name, email: p.email, team: p.team, kind: p.fleet_id ? 'agent' : 'person', ...row, ...x,
         cache_read_ratio: cacheReadRatio(row),
         one_shot_rate: oneShotRate(x),
         top_model: topModel.get(p.id)?.m ?? null,
         trend: days.map(d => dayCost.get(p.id)?.get(d) ?? 0),
-        last_seen: seenBy.get(p.id)?.last_seen ?? null,
-        data_through: seenBy.get(p.id)?.data_through ?? null,
+        last_seen: seenFor(p)?.last_seen ?? null,
+        data_through: seenFor(p)?.data_through ?? null,
       }
     })
 }

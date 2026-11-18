@@ -42,6 +42,7 @@ import {
 } from './consent.js'
 import { autoUpdateBeforeSync, runSelf } from './auto-update.js'
 import { installSchedule, removeSchedule, getScheduleStatus } from './schedule-installer.js'
+import { readFleetConfig, writeFleetConfig, setupFleet, pushFleet, logoutFleet, fleetCredentialStore, isFleetSource, FleetError, type FleetSource } from './fleet.js'
 
 type Config = NonNullable<Awaited<ReturnType<typeof readSyncConfig>>>
 
@@ -226,6 +227,26 @@ export function teamBuildNotice(config: Pick<Config, 'authMode' | 'clientPackage
   const pkg = config.authMode === 'enrollment' ? config.clientPackage : undefined
   if (!pkg || pkg.version === installed) return null
   return `Your team server has CodeBurn ${pkg.version} (this is ${installed}). Install it with: codeburn update\n`
+}
+
+/** Once this host reports a Paperclip fleet, the agents' calls belong to the fleet, not to the person who owns the host. */
+function personMembers(): { members?: 'exclude' } {
+  return readFleetConfig() ? { members: 'exclude' } : {}
+}
+
+/** Scheduled fleet push. True when a fleet with scheduled pushes is configured (it handled this run). */
+async function runFleetAuto(at: string): Promise<boolean> {
+  const fleet = readFleetConfig()
+  if (!fleet?.auto) return false
+  try {
+    const r = await pushFleet(fleet, { since: 'week' })
+    appendReceipt(r.outcome === 'complete'
+      ? { at, target: 'fleet', result: 'pushed', spans: r.totalSent, agents: r.members }
+      : { at, target: 'fleet', result: 'error', reason: r.outcome })
+  } catch (err) {
+    appendReceipt({ at, target: 'fleet', result: 'error', reason: err instanceof Error ? err.message : String(err) })
+  }
+  return true
 }
 
 export function registerSyncCommands(program: Command): void {
@@ -635,6 +656,88 @@ export function registerSyncCommands(program: Command): void {
       }
     })
 
+  // --- fleet: one credential reporting for many members (Paperclip agents) ---
+  const fleet = sync
+    .command('fleet')
+    .description('Report a fleet of agents (Paperclip) to the team server, each agent as its own member')
+
+  fleet
+    .command('setup <url>')
+    .description('Enroll this host as a fleet with a fleet token from `codeburn team admin add-fleet`')
+    .requiredOption('--token <token>', 'One-time fleet enrollment token')
+    .option('--source <source>', 'What reports through the fleet', 'paperclip')
+    .option('--detail <level>', 'Detail level: sessions (default, when the server accepts it) or summary')
+    .option('--auto [cadence]', 'Also push on a schedule: daily (default) or hourly')
+    .action(async (url: string, opts: { token: string; source: string; detail?: string; auto?: string | boolean }) => {
+      try {
+        if (!isFleetSource(opts.source)) { process.stderr.write('Unknown --source. Supported: paperclip\n'); process.exit(1) }
+        if (opts.detail !== undefined && opts.detail !== 'summary' && opts.detail !== 'sessions') { process.stderr.write('Invalid --detail. Use: summary or sessions\n'); process.exit(1) }
+        const cadence = opts.auto === undefined ? undefined : opts.auto === true || opts.auto === 'daily' ? 'daily' : opts.auto === 'hourly' ? 'hourly' : null
+        if (cadence === null) { process.stderr.write('Invalid --auto cadence. Use: daily or hourly\n'); process.exit(1) }
+        const config = await setupFleet({ url, token: opts.token, source: opts.source as FleetSource, ...(opts.detail ? { detail: opts.detail as DetailLevel } : {}) })
+        process.stdout.write(`Fleet "${config.fleetName}" enrolled (${config.source}, ${config.detailLevel} level). Each agent now shows up as its own member.\n`)
+        if (cadence) {
+          writeFleetConfig({ ...config, auto: { cadence, enabledAt: new Date().toISOString() } })
+          try {
+            await installSchedule(cadence, process.execPath, process.argv[1])
+            process.stdout.write(`Scheduled pushes on (${cadence}).\n`)
+          } catch (err) {
+            process.stderr.write(`Warning: ${(err as Error).message}\nThe schedule could not be installed. Install manually: ${manualScheduleHint()}\n`)
+          }
+        }
+        process.stdout.write('Send what Paperclip already has:\n  codeburn sync fleet push --since all\n')
+      } catch (err) {
+        if (err instanceof FleetError || err instanceof EnrollError || err instanceof DiscoveryError) { process.stderr.write(`${err.message}\n`); process.exit(1) }
+        throw err
+      }
+    })
+
+  fleet
+    .command('push')
+    .description('Send unsent Paperclip usage to the fleet')
+    .option('--since <period>', 'Time window: today, 7d, 30d, month, all (max 6 months)', '7d')
+    .option('--dry-run', 'Show what would be sent without sending')
+    .action(async (opts: { since: string; dryRun?: boolean }) => {
+      const config = readFleetConfig()
+      if (!config) { process.stderr.write('No fleet configured. Run `codeburn sync fleet setup <url> --token <token>`.\n'); process.exit(1) }
+      try {
+        const r = await pushFleet(config, { since: opts.since, ...(opts.dryRun ? { dryRun: true } : {}), log: msg => process.stderr.write(`${msg}\n`) })
+        if (r.dryRun) return
+        if (r.outcome !== 'complete') {
+          process.stderr.write(r.outcome === 'auth-rejected'
+            ? 'The server no longer accepts this fleet credential. Ask the admin for a new fleet token and run `codeburn sync fleet setup` again.\n'
+            : `Push stopped: ${r.outcome}\n`)
+          process.exit(1)
+        }
+        process.stdout.write(`Sent ${r.totalSent} calls ($${r.totalCostSent.toFixed(2)}) for ${r.members} agents${r.totalRejected ? `, ${r.totalRejected} rejected` : ''}${r.skipped ? `; ${r.skipped} not ready yet` : ''}.\n`)
+      } catch (err) {
+        if (err instanceof FleetError) { process.stderr.write(`${err.message}\n`); process.exit(1) }
+        throw err
+      }
+    })
+
+  fleet
+    .command('status')
+    .description('Show the fleet this host reports')
+    .action(async () => {
+      const config = readFleetConfig()
+      if (!config) { process.stdout.write('No fleet configured on this host.\n'); return }
+      const hasCredential = !!fleetCredentialStore(config.source).retrieve()
+      process.stdout.write(`Fleet: ${config.fleetName} (${config.source})\nServer: ${config.baseUrl}\nDetail level: ${config.detailLevel}\nCredential: ${hasCredential ? 'stored' : 'MISSING (run sync fleet setup again)'}\nScheduled pushes: ${config.auto ? `${config.auto.cadence} since ${config.auto.enabledAt}` : 'off'}\nLast push: ${config.lastSync ?? 'never'}\n`)
+    })
+
+  fleet
+    .command('logout')
+    .description('Revoke this host\'s fleet device and forget its credential')
+    .action(async () => {
+      const config = readFleetConfig()
+      if (!config) { process.stdout.write('No fleet configured on this host.\n'); return }
+      const outcome = await logoutFleet(config)
+      process.stdout.write(outcome === 'revoked' ? 'Fleet device revoked on the server; credential removed.\n'
+        : outcome === 'unknown' ? 'The server no longer accepts this device (already revoked); credential removed.\n'
+        : 'Credential removed here. The server could not be told; ask the admin to revoke the fleet (`codeburn team admin revoke <fleet-id>`).\n')
+    })
+
   // --- push (placeholder for Step 2) ---
   sync
     .command('push')
@@ -717,7 +820,7 @@ export function registerSyncCommands(program: Command): void {
           : undefined
 
         // Flatten + filter against sent-ledger
-        const collected = collectUnsentCalls(projects, Date.now(), { plans })
+        const collected = collectUnsentCalls(projects, Date.now(), { plans, ...personMembers() })
         const { allCalls, held, frozen } = collected
         // Calls past the server's age limit would only be rejected, and a rejection holds back their whole batch.
         const maxAgeDays = spanAgeLimitDays(discoveryDoc, config.authMode)
@@ -1208,8 +1311,11 @@ export function registerSyncCommands(program: Command): void {
     .description('Run automatic push (invoked by scheduler)')
     .option('--no-update', 'Do not install the team build first')
     .action(async (opts: { update?: boolean }) => {
-      const config = readSyncConfig()
       const at = new Date().toISOString()
+      const fleetHandled = await runFleetAuto(at)
+      const config = readSyncConfig()
+      // A host that only reports a fleet has no person enrollment to run.
+      if (!config && fleetHandled) return
 
       if (config?.auto?.killed) {
         appendReceipt(buildReceipt(at, undefined, { result: 'killed' }))
@@ -1295,7 +1401,7 @@ export function registerSyncCommands(program: Command): void {
           ? dailyCache.lastComputedDate
           : undefined
 
-        const { unsent } = collectUnsentCalls(projects, Date.now(), { plans })
+        const { unsent } = collectUnsentCalls(projects, Date.now(), { plans, ...personMembers() })
 
         if (unsent.length === 0) {
           appendReceipt(buildReceipt(at, currentFingerprint, { result: 'pushed', spans: 0 }))

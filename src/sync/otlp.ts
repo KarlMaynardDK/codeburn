@@ -120,6 +120,12 @@ export interface CallWithSession {
    * context tokens re-sent (see modelSwitchesInSession). Sent as ai.model_switch_tokens.
    */
   modelSwitchTokens?: number
+  /**
+   * The member a fleet device reports this call for (a Paperclip agent). Sent only on the fleet credential, as the
+   * codeburn.member.id and codeburn.member.name resource attributes of its own resourceSpans: the opaque agent id and
+   * the agent display name. Absent for a person's own calls.
+   */
+  member?: { id: string; name: string }
 }
 
 /** Turn outcome facts (ClassifiedTurn.hasEdits / retries), sent as ai.turn_* on a detail-level wire. */
@@ -513,16 +519,45 @@ export function buildOtlpPayload(calls: CallWithSession[], opts?: BuildOtlpOptio
     spans.push(...opts.pluginEnrichment.extraSpans)
   }
 
-  return {
-    resourceSpans: [{
-      resource: {
-        attributes: resourceAttributes,
-      },
-      scopeSpans: [{
-        spans,
-      }],
-    }],
+  const members = new Map<string, { member: { id: string; name: string }; spans: OtlpSpan[] }>()
+  const own: OtlpSpan[] = []
+  calls.forEach((c, i) => {
+    const member = c.member ? wireMember(c.member) : undefined
+    if (!member) { own.push(spans[i]!); return }
+    const group = members.get(member.id) ?? { member, spans: [] }
+    group.spans.push(spans[i]!)
+    members.set(member.id, group)
+  })
+  // Plugin extra spans are appended after the call spans; they belong to the person, never to a member.
+  own.push(...spans.slice(calls.length))
+  const resource = (extra: OtlpAttribute[]) => ({ attributes: [...resourceAttributes, ...extra] })
+  if (members.size === 0) {
+    return { resourceSpans: [{ resource: resource([]), scopeSpans: [{ spans }] }] }
   }
+  return {
+    resourceSpans: [
+      ...(own.length > 0 ? [{ resource: resource([]), scopeSpans: [{ spans: own }] }] : []),
+      ...[...members.values()].map(g => ({
+        resource: resource([
+          { key: 'codeburn.member.id', value: { stringValue: g.member.id } },
+          { key: 'codeburn.member.name', value: { stringValue: g.member.name } },
+        ]),
+        scopeSpans: [{ spans: g.spans }],
+      })),
+    ],
+  }
+}
+
+/**
+ * A member as it goes on the wire. The id is an opaque identifier (a UUID); the name is a display name, so spaces are
+ * fine, but an email- or credential-shaped name falls back to the id. Undefined when the id itself is unusable.
+ */
+function wireMember(member: { id: string; name: string }): { id: string; name: string } | undefined {
+  const id = sanitizeIdentifier(member.id, 128)
+  if (!id) return undefined
+  const name = member.name.replace(/\p{Cc}/gu, '').trim()
+  const usable = name.length > 0 && Buffer.byteLength(name, 'utf8') <= 100 && !isEmailOrCredentialShaped(name)
+  return { id, name: usable ? name : id }
 }
 
 /** Split calls into batches of maxBatchSize. */

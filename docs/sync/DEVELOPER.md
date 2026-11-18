@@ -309,6 +309,17 @@ allow-list of numbers plus the period label, so prompt text, file names and path
 of the acceptance fingerprint only when true, so existing acceptances keep matching; turning it on needs a new
 acceptance, turning it off does not. A failed upload never fails the push.
 
+## Fleet member attributes
+
+A fleet device (`codeburn sync fleet`, see [docs/team/server.md](../team/server.md#paperclip-agents-fleets)) reports for many members on one credential. Each member is its own `resourceSpans`, which carries the usual resource attributes plus:
+
+| Attribute | Meaning |
+| --- | --- |
+| `codeburn.member.id` | The member's id on the reporting side (a Paperclip agent UUID). Opaque; stable across runs. |
+| `codeburn.member.name` | The member's display name (the agent's name). An email- or credential-shaped name is replaced by the id. |
+
+The server resolves each id to a person (created on first sight, in the fleet's team) and stores that resource's spans under them; a resource without `codeburn.member.id` is rejected span by span. Device credentials that are not fleet devices ignore both attributes, so a person's client can't report as someone else. The client only attaches them on the fleet push (`collectUnsentCalls(..., { members: 'only' })`); a person's own payload is unchanged and never names an agent.
+
 ## Detail levels
 
 Client settings (in `sync.json`): `detailLevel` (`summary` | `sessions`), `shareFindings` and `shareCoaching`. Change them with

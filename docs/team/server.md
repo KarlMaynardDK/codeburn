@@ -532,6 +532,37 @@ docker run -d --name codeburn-team -p 127.0.0.1:8787:8787 -v codeburn-team:/data
 docker exec codeburn-team node dist/cli.js team admin add-viewer --name "Manager"
 ```
 
+## Paperclip agents (fleets)
+
+A **fleet** is one device credential that reports for many members. Use it for a [Paperclip](../providers/paperclip.md) host: each Paperclip agent shows up in the viewer as its own member, with its own cost, models, projects and sessions, and carries an **agent** badge on the People page (with a People / Agents filter). Agents are not people: they have no email, never match a GitLab sign-in, and can't self-register.
+
+1. On the server, create the fleet. Its members join the team you name (default "Agents"):
+
+   ```
+   codeburn team admin add-fleet --name "Paperclip" --team "Paperclip agents" --source paperclip
+   ```
+
+   It prints a one-time token (valid 7 days) and the commands for the Paperclip host. `codeburn team admin rotate-enrollment <fleet-id>` issues a new one.
+
+2. On the machine that runs Paperclip (CodeBurn installed from this server):
+
+   ```
+   codeburn sync fleet setup https://team.example.com --token cbe_… --source paperclip --auto
+   codeburn sync fleet push --since all
+   codeburn sync fleet status
+   ```
+
+   `--auto` also pushes daily (`--auto hourly` for hourly). Without it, push by hand. The fleet sends at the session detail level when the server accepts it (`accept_session_detail`), else summary; `--detail summary` asks for less. `codeburn sync fleet logout` revokes this host's fleet device.
+
+How it works:
+
+- The fleet credential is separate from the person's own enrollment. The same host can be both: its own Claude or Codex usage goes to the person, the agents' usage goes to the fleet. Once a fleet is set up, the person's push stops sending the agents' calls, so nothing is counted twice.
+- Each agent is one `resourceSpans` carrying `codeburn.member.id` (Paperclip's opaque agent id) and `codeburn.member.name` (the agent's display name). The server creates the person on first sight, keeps the name current, and files them under the fleet's team. Only a fleet device can do this: member attributes from a person's device are ignored.
+- A fleet holds at most 1000 members. A revoked agent is never recreated: `codeburn team admin revoke <person-id>` on an agent keeps its history and rejects its new spans.
+- `codeburn team admin revoke <fleet-id>` revokes the fleet's devices. `codeburn team admin list` shows fleets with their member and device counts, and marks agents.
+- Fleet devices can't send findings or coaching snapshots (they describe one person's own work).
+- The discovery document gains `"fleet": true`; a client refuses a server without it. The server upgrades its database in place (schema v6).
+
 ## Endpoints
 
 - `GET /.well-known/codeburn-export.json`: discovery (`auth: "enrollment"`, `enroll_path`, `revoke_path`, `traces_path`,

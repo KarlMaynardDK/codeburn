@@ -195,11 +195,57 @@ function parseWorkCommit(span: RawSpan, a: Map<string, unknown>, out: ParsedBatc
   return true
 }
 
-export async function ingestOtlp(store: Store, cfg: TeamServerConfig, identity: { personId: string; deviceId: string }, payload: unknown) {
+/** Resource attributes a fleet device sets on each resourceSpans: who the usage belongs to. */
+export const MEMBER_ID_ATTR = 'codeburn.member.id'
+export const MEMBER_NAME_ATTR = 'codeburn.member.name'
+
+export async function ingestOtlp(store: Store, cfg: TeamServerConfig, identity: { personId: string; deviceId: string; fleetId?: string }, payload: unknown) {
+  if (identity.fleetId) return ingestFleetOtlp(store, cfg, identity.fleetId, identity.deviceId, payload)
+  return ingestForPerson(store, cfg, identity.personId, identity.deviceId, payload)
+}
+
+async function ingestForPerson(store: Store, cfg: TeamServerConfig, personId: string, deviceId: string, payload: unknown) {
   const parsed = parseOtlp(payload, cfg.accept_session_detail)
-  const { conflicts } = await store.ingestSpans(identity.personId, identity.deviceId, parsed.spans, cfg.accept_session_detail && parsed.hasSessionLevel)
-  await store.ingestAttribution(identity.personId, parsed.workSessions, parsed.workCommits)
-  if (parsed.coverageThrough) await store.setCoverage(identity.deviceId, parsed.coverageThrough)
+  const { conflicts } = await store.ingestSpans(personId, deviceId, parsed.spans, cfg.accept_session_detail && parsed.hasSessionLevel)
+  await store.ingestAttribution(personId, parsed.workSessions, parsed.workCommits)
+  if (parsed.coverageThrough) await store.setCoverage(deviceId, parsed.coverageThrough)
   const rejected = parsed.rejected + conflicts
   return { total: parsed.total, rejected, errorMessage: parsed.errorMessage ?? (conflicts ? 'span id owned by another person' : undefined) }
+}
+
+/**
+ * A fleet device reports for many members. Each resourceSpans names its member in codeburn.member.id (and
+ * codeburn.member.name); the member's spans are stored under the person that resolves to. A resource without a member,
+ * or whose member is revoked or over the fleet's cap, is rejected span by span. Identity never comes from a device that
+ * isn't a fleet: ingestForPerson ignores these attributes.
+ */
+async function ingestFleetOtlp(store: Store, cfg: TeamServerConfig, fleetId: string, deviceId: string, payload: unknown) {
+  const groups = new Map<string, { name: string; resourceSpans: unknown[] }>()
+  let rejected = 0
+  let total = 0
+  let errorMessage: string | undefined
+  const reject = (n: number, why: string) => { total += n; rejected += n; errorMessage ??= why }
+  const resourceSpans = (payload as { resourceSpans?: unknown })?.resourceSpans
+  for (const rs of Array.isArray(resourceSpans) ? resourceSpans : []) {
+    const res = attrMap(rs?.resource?.attributes)
+    const id = res.get(MEMBER_ID_ATTR)
+    const name = res.get(MEMBER_NAME_ATTR)
+    const count = parseOtlp({ resourceSpans: [rs] }, cfg.accept_session_detail).total
+    if (typeof id !== 'string' || !id || id.length > 128) { reject(count, 'fleet resource without codeburn.member.id'); continue }
+    const g = groups.get(id) ?? { name: typeof name === 'string' ? name : id, resourceSpans: [] }
+    g.resourceSpans.push(rs)
+    groups.set(id, g)
+  }
+  for (const [id, g] of groups) {
+    const personId = await store.resolveFleetMember(fleetId, id, g.name)
+    if (!personId) {
+      reject(parseOtlp({ resourceSpans: g.resourceSpans }, cfg.accept_session_detail).total, 'fleet member unavailable (revoked, or the fleet is full)')
+      continue
+    }
+    const r = await ingestForPerson(store, cfg, personId, deviceId, { resourceSpans: g.resourceSpans })
+    total += r.total
+    rejected += r.rejected
+    errorMessage ??= r.errorMessage
+  }
+  return { total, rejected, errorMessage }
 }

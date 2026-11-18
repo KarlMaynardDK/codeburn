@@ -229,7 +229,7 @@ async function discover(): Promise<SessionSource[]> {
   for (const c of rows) {
     const { agents } = await syncCompany(cfg, c.id, c.name)
     for (const [agentId, name] of agents) {
-      sources.push({ path: `paperclip:${c.id}:${agentId}`, project: c.name, provider: 'paperclip', sourceId: agentId, sourceLabel: name, agentName: name })
+      sources.push({ path: `paperclip:${c.id}:${agentId}`, project: c.name, provider: 'paperclip', sourceId: agentId, sourceLabel: name, agentName: name, memberId: agentId })
     }
   }
   if (rows.length === 0) {
@@ -245,7 +245,7 @@ async function discover(): Promise<SessionSource[]> {
       for (const r of cached.values()) {
         if (seen.has(r.agentId)) continue
         seen.add(r.agentId)
-        sources.push({ path: `paperclip:${r.companyId}:${r.agentId}`, project: r.company, provider: 'paperclip', sourceId: r.agentId, sourceLabel: r.agentName, agentName: r.agentName })
+        sources.push({ path: `paperclip:${r.companyId}:${r.agentId}`, project: r.company, provider: 'paperclip', sourceId: r.agentId, sourceLabel: r.agentName, agentName: r.agentName, memberId: r.agentId })
       }
     }
   }

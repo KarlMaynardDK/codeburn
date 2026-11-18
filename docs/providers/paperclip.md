@@ -41,3 +41,7 @@ The API only returns the newest 1000 runs per query. Finished runs are merged in
 Paperclip's Claude and Codex agents write ordinary transcripts into the host user's own session folders. `parseAllSessions` drops a claude or codex session when its id belongs to a cached Paperclip run, or when its working directory is inside a Paperclip instance, so that usage shows once, under the agent. `daily-cache.ts` v78 re-derives days finalized before this existed.
 
 Run health (handoffs, failures, 422s) is not part of this provider.
+
+## Team server: each agent as a member
+
+With a team server you can report the agents as members instead of lumping them under the host's owner. See "Paperclip agents (fleets)" in [docs/team/server.md](../team/server.md#paperclip-agents-fleets): `codeburn team admin add-fleet` on the server, then `codeburn sync fleet setup <url> --token … --source paperclip --auto` on the Paperclip host. Each Paperclip agent becomes one member, with the agent's name and its own cost, models and projects.

@@ -13,6 +13,9 @@ export type SessionSource = {
   // These fields retain that per-agent identity through the shared cache path.
   agentName?: string
   agentStartedAt?: string
+  // Id of the member this source reports for, on the provider's side (a Paperclip agent id). A fleet sync sends it
+  // as codeburn.member.id so the team server keeps one person per member.
+  memberId?: string
   // This file IS the durable record of its provider's usage — copilot's
   // session-store.db, whose crash-only rows have no rollup to fall back to —
   // rather than a journal the provider could re-emit. Two effects:

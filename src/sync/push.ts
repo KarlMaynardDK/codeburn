@@ -219,6 +219,12 @@ export interface CollectOptions {
    * Treated as "no plans configured" when omitted.
    */
   plans?: PlanMap
+  /**
+   * Calls that belong to a fleet member (a Paperclip agent) go to the fleet credential, never the person's.
+   * 'exclude': the person's push, once a fleet is configured. 'only': the fleet push. Omitted: every call, so a
+   * person without a fleet still reports the agent usage on their own account.
+   */
+  members?: 'exclude' | 'only'
 }
 
 /**
@@ -320,9 +326,13 @@ export function collectUnsentCalls(projects: ProjectSummary[], now: number = Dat
           const covered = subscriptionCoveredFor(plans, call.provider, session.workingDirectory)
           const startsTurn = turnPending && isBehavioralCall(call)
           if (startsTurn) turnPending = false
+          if (opts?.members === 'exclude' && session.memberId) continue
+          if (opts?.members === 'only' && !session.memberId) continue
           allCalls.push({
             call,
             sessionId: session.sessionId,
+            // Only the fleet push names its members; a person's own payload never carries an agent's id or name.
+            ...(session.memberId && opts?.members === 'only' ? { member: { id: session.memberId, name: session.agentName ?? session.memberId } } : {}),
             project: project.project,
             workingDirectory: session.workingDirectory,
             category: turn.category,
