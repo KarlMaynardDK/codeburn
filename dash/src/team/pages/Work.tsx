@@ -10,20 +10,21 @@ function prLabel(url: string): string {
   return m ? `${m[1]}#${m[2]}` : url
 }
 
-export function Work({ filters }: { filters: Filters }) {
+/** `embedded` is for a section of another page: it shows nothing while there is nothing to show. */
+export function Work({ filters, embedded }: { filters: Filters; embedded?: boolean }) {
   const q = useQuery({
     queryKey: ['work', filters],
     queryFn: () => getWork(filters),
     retry: (n, e) => !(e instanceof ApiError && e.status === 404) && n < 1,
   })
-  if (q.isLoading) return <Loading />
+  if (q.isLoading) return embedded ? null : <Loading />
   if (q.error instanceof ApiError && q.error.status === 404) {
-    return <Empty>Git attribution needs session detail, which this server does not store (sessions_disabled).</Empty>
+    return embedded ? null : <Empty>Git attribution needs session detail, which this server does not store (sessions_disabled).</Empty>
   }
   if (q.error) return <ErrorNote error={q.error} />
   const d = q.data!
   if (!d.repos.length) {
-    return <Empty>No git attribution for this period. Clients send it with codeburn sync push --attribution at the sessions detail level.</Empty>
+    return embedded ? null : <Empty>No git attribution for this period. Clients send it with codeburn sync push --attribution at the sessions detail level.</Empty>
   }
   return (
     <div className="flex flex-col gap-4">

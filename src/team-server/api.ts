@@ -6,6 +6,7 @@ import { installerLines, setupCommand } from './client-package.js'
 import { registrationEnabled } from './gitlab.js'
 import { postSetupSteps } from './help.js'
 import { coachingOverview, computeInsights } from './insights.js'
+import { outcomes } from './outcomes.js'
 import * as rollup from './rollup.js'
 
 export function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}): void {
@@ -338,6 +339,9 @@ export async function handleApi(ctx: ApiContext, req: IncomingMessage, res: Serv
   if (path === '/api/team/work') {
     if (!config.accept_session_detail) return sendJson(res, 404, { error: 'sessions_disabled' })
     return sendJson(res, 200, await rollup.work(store, filters))
+  }
+  if (path === '/api/team/outcomes') {
+    return sendJson(res, 200, await outcomes(store, filters, { sessionDetail: config.accept_session_detail, coaching: config.accept_coaching }))
   }
   if (path === '/api/team/insights') {
     return sendJson(res, 200, await computeInsights(store, filters, { includeFindings: config.accept_findings, includeCoaching: config.accept_coaching }))

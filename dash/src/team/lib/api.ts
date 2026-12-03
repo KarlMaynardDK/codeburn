@@ -183,6 +183,122 @@ export type ToolsData = { names: NameRow[]; plan_mode: { calls: number; people: 
 export type RepoRow = { repo: string; sessions: number; cost: number; people: number; prs: number; commits: number; landed: number; reverted: number }
 export type PrRow = { url: string; repo: string; sessions: number; cost: number; people: number }
 export type WorkData = { repos: RepoRow[]; prs: PrRow[] }
+/** Productivity measures for one period. A ratio is null when its sample is under the server's floor. */
+export type OutcomeTotals = {
+  cost: number
+  calls: number
+  active_people: number
+  /** Person-weeks with any usage. */
+  active_weeks: number
+  turns: number
+  edit_turns: number
+  one_shot_turns: number
+  retries: number
+  tool_errors: number
+  interrupted: number
+  user_modified: number
+  active_ms: number
+  tool_wait_ms: number
+  one_shot_rate: number | null
+  retries_per_edit: number | null
+  tool_error_rate: number | null
+  interrupt_rate: number | null
+  override_rate: number | null
+  cost_per_active_hour: number | null
+  tool_wait_share: number | null
+  debugging_cost: number
+  debugging_share: number | null
+  attributed_people: number
+  attributed_weeks: number
+  attributed_sessions: number
+  attributed_cost: number
+  commits: number
+  in_main: number
+  /** In main and not reverted. */
+  landed: number
+  reverted: number
+  prs: number
+  editing_sessions: number
+  merged_sessions: number
+  landed_per_active_week: number | null
+  revert_rate: number | null
+  cost_per_landed_commit: number | null
+  cost_per_pr: number | null
+  session_yield: number | null
+}
+export const EMPTY_OUTCOME_TOTALS: OutcomeTotals = {
+  cost: 0, calls: 0, active_people: 0, active_weeks: 0, turns: 0, edit_turns: 0, one_shot_turns: 0, retries: 0,
+  tool_errors: 0, interrupted: 0, user_modified: 0, active_ms: 0, tool_wait_ms: 0,
+  one_shot_rate: null, retries_per_edit: null, tool_error_rate: null, interrupt_rate: null, override_rate: null,
+  cost_per_active_hour: null, tool_wait_share: null, debugging_cost: 0, debugging_share: null,
+  attributed_people: 0, attributed_weeks: 0, attributed_sessions: 0, attributed_cost: 0,
+  commits: 0, in_main: 0, landed: 0, reverted: 0, prs: 0, editing_sessions: 0, merged_sessions: 0,
+  landed_per_active_week: null, revert_rate: null, cost_per_landed_commit: null, cost_per_pr: null, session_yield: null,
+}
+export type OutcomeWeek = {
+  /** The Monday the week starts on. */
+  week: string
+  /** Days of the week inside the period; under 7 for a partial first or last week. */
+  days: number
+  cost: number
+  active_people: number
+  edit_turns: number
+  one_shot_turns: number
+  one_shot_rate: number | null
+  debugging_share: number | null
+  commits: number
+  in_main: number
+  landed: number
+  reverted: number
+  prs: number
+  attributed_cost: number
+}
+export type OutcomeProject = {
+  project: string
+  cost: number
+  people: number
+  edit_turns: number
+  one_shot_rate: number | null
+  retries_per_edit: number | null
+  tool_error_rate: number | null
+  debugging_share: number | null
+  attributed_sessions: number
+  attributed_cost: number
+  commits: number
+  in_main: number
+  landed: number
+  reverted: number
+  prs: number
+  cost_per_landed_commit: number | null
+  session_yield: number | null
+}
+export type OutcomeCategory = { name: string; cost: number; share: number | null; edit_turns: number; one_shot_rate: number | null }
+/** Pooled from each person's latest coaching snapshot, which covers the client's own period. */
+export type OutcomeCoaching = {
+  people: number
+  captured_at: string | null
+  period_label: string | null
+  user_turns: number
+  corrections: number
+  sessions_with_edits: number
+  correction_rate: number | null
+  reworked_files: number
+  /** Set when the snapshot is one person's. */
+  max_sessions_on_one_file: number | null
+  median_time_to_first_edit_ms: number | null
+}
+export type OutcomesData = {
+  /** False when the server stores no session detail, so it has no git attribution. */
+  attribution: boolean
+  coaching_enabled: boolean
+  previous_period: { from: string; to: string } | null
+  current: OutcomeTotals
+  previous: OutcomeTotals
+  weekly: OutcomeWeek[]
+  by_project: OutcomeProject[]
+  by_category: OutcomeCategory[]
+  coaching: OutcomeCoaching | null
+}
 export type PersonDetail = {
   person: PersonRow
   by_provider: Breakdown[]
@@ -302,6 +418,21 @@ export async function getTools(x: Filters): Promise<ToolsData> {
 export async function getWork(x: Filters): Promise<WorkData> {
   const r = await request<Partial<WorkData>>('GET', '/api/team/work', f(x))
   return { repos: r.repos ?? [], prs: r.prs ?? [] }
+}
+
+export async function getOutcomes(x: Filters): Promise<OutcomesData> {
+  const r = await request<Partial<OutcomesData>>('GET', '/api/team/outcomes', f(x))
+  return {
+    attribution: r.attribution === true,
+    coaching_enabled: r.coaching_enabled === true,
+    previous_period: r.previous_period ?? null,
+    current: { ...EMPTY_OUTCOME_TOTALS, ...r.current },
+    previous: { ...EMPTY_OUTCOME_TOTALS, ...r.previous },
+    weekly: r.weekly ?? [],
+    by_project: r.by_project ?? [],
+    by_category: r.by_category ?? [],
+    coaching: r.coaching ?? null,
+  }
 }
 
 export async function getInsights(x: Filters): Promise<{ insights: Insight[]; findings: Finding[] }> {

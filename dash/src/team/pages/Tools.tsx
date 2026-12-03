@@ -43,15 +43,17 @@ function byServer(rows: NameRow[]): NameRow[] {
   return [...out.values()].sort((a, b) => b.calls - a.calls)
 }
 
-export function Tools({ filters }: { filters: Filters }) {
+/** `embedded` is for a section of another page: it shows nothing while there is nothing to show. */
+export function Tools({ filters, embedded }: { filters: Filters; embedded?: boolean }) {
   const q = useQuery({ queryKey: ['tools', filters], queryFn: () => getTools(filters) })
-  if (q.isLoading) return <Loading />
+  if (q.isLoading) return embedded ? null : <Loading />
   if (q.error) return <ErrorNote error={q.error} />
   const d = q.data!
   const mcp = d.names.filter((r) => r.kind === 'mcp')
   const skills = d.names.filter((r) => r.kind === 'skill')
   const subagents = d.names.filter((r) => r.kind === 'subagent')
   if (!d.names.length && !d.plan_mode.calls) {
+    if (embedded) return null
     return <Empty>No MCP tool, skill, subagent or plan-mode use recorded for this period. Clients send these once they run a codeburn version that includes them.</Empty>
   }
   return (

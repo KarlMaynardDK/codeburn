@@ -7,6 +7,7 @@ import { ApiError, getAuthMethods, getMeta, login, logout, setUnauthorizedHandle
 import { computeRange, isValidDay, PERIOD_OPTIONS, type PeriodKey } from './lib/period'
 import { Button, Loading, selectCls } from './ui'
 import { Overview } from './pages/Overview'
+import { Outcomes } from './pages/Outcomes'
 import { People, PersonDetail } from './pages/People'
 import { Models } from './pages/Models'
 import { Projects } from './pages/Projects'
@@ -18,9 +19,10 @@ import { Profile } from './pages/Profile'
 import { Register } from './Register'
 import { AddUser } from './AddUser'
 
-type Page = 'overview' | 'people' | 'models' | 'tools' | 'projects' | 'work' | 'sessions' | 'insights' | 'profile'
+type Page = 'overview' | 'outcomes' | 'people' | 'models' | 'tools' | 'projects' | 'work' | 'sessions' | 'insights' | 'profile'
 const PAGES: Array<{ key: Page; label: string }> = [
   { key: 'overview', label: 'Overview' },
+  { key: 'outcomes', label: 'Outcomes' },
   { key: 'people', label: 'People' },
   { key: 'models', label: 'Models & tools' },
   { key: 'tools', label: 'MCP & skills' },
@@ -278,11 +280,12 @@ function Shell({ meta, onLogout }: { meta: Meta; onLogout: () => void }) {
       </div>}
       <main className="px-5 pb-10">
         {page === 'overview' && <Overview filters={filters} compare={compare} />}
+        {page === 'outcomes' && <Outcomes filters={filters} />}
         {page === 'people' &&
           (member && meta.person_id ? (
-            <PersonDetail id={meta.person_id} filters={{ ...filters, person: undefined }} />
+            <PersonDetail id={meta.person_id} filters={{ ...filters, person: undefined }} hasSessions={hasSessions} />
           ) : route.id ? (
-            <PersonDetail id={route.id} filters={{ ...filters, person: undefined }} onBack={() => go('people')} />
+            <PersonDetail id={route.id} filters={{ ...filters, person: undefined }} hasSessions={hasSessions} onBack={() => go('people')} />
           ) : (
             <div className="flex flex-col gap-3">
               {manager ? (

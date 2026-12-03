@@ -171,6 +171,82 @@ function CoachingTable({ rows, medians, enabled }: { rows: CoachingRow[]; median
   )
 }
 
+/**
+ * One person's coaching figures beside the team medians, their flags, and the insights raised about them.
+ * It loads the unfiltered insights, because rules that compare a person with their peers are silent when the
+ * person is the only one selected.
+ */
+export function PersonInsights({ id, filters }: { id: string; filters: Filters }) {
+  const q = useQuery({ queryKey: ['insights', filters], queryFn: () => getInsights(filters) })
+  const c = useQuery({ queryKey: ['coaching', filters], queryFn: () => getCoaching(filters) })
+  const insights = (q.data?.insights ?? []).filter((i) => i.person_id === id)
+  const row = c.data?.rows.find((r) => r.person_id === id)
+  const m = c.data?.medians
+  if (!row && !insights.length) return null
+  const num2 = (x: number | null | undefined) => (x == null ? '-' : x.toFixed(2))
+  const compare: Array<[string, string, string]> = row
+    ? [
+        ['One-shot edits', pct(row.one_shot_rate), pct(m?.one_shot_rate ?? null)],
+        ['Retries per edit prompt', num2(row.retries_per_edit), num2(m?.retries_per_edit)],
+        ['Plan mode share of calls', pct1(row.plan_share), pct1(m?.plan_share ?? null)],
+        ['Interrupted calls', pct1(row.interrupted_rate), pct1(m?.interrupted_rate ?? null)],
+        ['Tool-error rate', pct1(row.tool_error_rate), pct1(m?.tool_error_rate ?? null)],
+        ['Cache reads', pct(row.cache_ratio), pct(m?.cache_ratio ?? null)],
+        ['Premium model on simple work', pct(row.premium_simple_share), '-'],
+        ...(c.data?.coaching_enabled
+          ? ([
+              ['Corrections', pct(row.corrections_rate), '-'],
+              ['Time to first edit', mins(row.median_time_to_first_edit_ms), '-'],
+              ['Files reworked in 3+ sessions', row.reworked_files === null ? '-' : fmtNum(row.reworked_files), '-'],
+            ] as Array<[string, string, string]>)
+          : []),
+      ]
+    : []
+  return (
+    <>
+      {row ? (
+        <TablePanel
+          title="Compared with the team"
+          filename="person-vs-team.csv"
+          columns={[
+            { key: 'measure', label: 'Measure' },
+            { key: 'person', label: 'This person', num: true },
+            { key: 'team', label: 'Team median', num: true },
+          ]}
+          rows={[
+            ...compare.map(([measure, person, team]) => ({ measure, person, team: <span className="text-tertiary-foreground">{team}</span> })),
+            ...(row.flags.length
+              ? [{
+                  measure: 'Flags',
+                  person: (
+                    <span className="flex flex-wrap justify-end gap-1">
+                      {row.flags.map((f) => (
+                        <span key={f} className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px]">
+                          {FLAG_LABELS[f] ?? f}
+                        </span>
+                      ))}
+                    </span>
+                  ),
+                  team: '',
+                }]
+              : []),
+          ]}
+          csv={[...compare, ['Flags', row.flags.join(' '), '']]}
+        />
+      ) : null}
+      {insights.length ? (
+        <Panel title="Insights about this person">
+          <div className="flex flex-col gap-2.5">
+            {insights.map((i, k) => (
+              <InsightCard key={`${i.id}-${k}`} insight={{ ...i, person: undefined }} />
+            ))}
+          </div>
+        </Panel>
+      ) : null}
+    </>
+  )
+}
+
 const emptyMedians = () => ({
   one_shot_rate: null as number | null,
   retries_per_edit: null as number | null,

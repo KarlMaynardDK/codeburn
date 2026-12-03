@@ -56,34 +56,83 @@ Created in the data dir with these defaults on first start (restart after editin
 }
 ```
 
-- `accept_session_detail`: when false, the discovery document advertises only `summary`, and session-level span
-  attributes (`ai.work_unit_id`, `ai.session_role`, `ai.call_count`, `ai.session_duration_ms`) are dropped on ingest
-  even if a client sent them. No session rows are stored and the Sessions and Repos & PRs pages return 404. Turn it
-  on to store sessions from clients that push at the `sessions` detail level, and git attribution (repo, PR links and
-  commits, sent with `codeburn sync push --attribution`).
-- `accept_findings`: enables `POST /v1/findings` (the latest `codeburn optimize` snapshot per person) and the
-  findings section of the Insights page.
-- `accept_coaching`: enables `POST /v1/coaching` (see "Coaching snapshots" below), the coaching insights that need it
-  and the extra columns of the "Who might need coaching" table. Env: `CODEBURN_TEAM_ACCEPT_COACHING`.
-- `install_mode`: `manual` (default) or `all`. With `all`, the generated `/install.sh` and `/install.ps1` finish the
-  setup without asking: `codeburn sync config all on` (everything this server accepts), `codeburn sync auto enable
-  --accept` and `codeburn sync push --since all`. Use it for a rollout where the organisation has already decided; the
-  script says what it is doing and how to undo it (`codeburn sync config all off`). With `manual` each person chooses
-  what to send and accepts automatic sync themselves. Env: `CODEBURN_TEAM_INSTALL_MODE`.
-- `retention_days`: raw spans, rollups and sessions older than this are pruned on startup and every 24 hours.
-- `org_name`: shown in the viewer and in the discovery document.
-- `database_url`: optional PostgreSQL URL (see below).
-- `public_url`: the externally reachable base URL (`https://codeburn.example.com`, no path) written into the generated
-  `/install.sh` and `/install.ps1`. When unset it is derived from the request's `Host` / `X-Forwarded-Proto` headers.
+Every key below can also be set by an environment variable (listed in the table under
+[Environment variables](#environment-variables)).
+
+- `accept_session_detail` (`CODEBURN_TEAM_ACCEPT_SESSION_DETAIL`): what clients may send about individual sessions.
+  - `false` (default): the discovery document offers only the `summary` detail level, and session-level span attributes
+    (`ai.work_unit_id`, `ai.session_role`, `ai.call_count`, `ai.session_duration_ms`) are dropped on ingest even if a
+    client sent them. No session rows are stored, git attribution is not kept, and the Sessions and Repos & PRs pages
+    and `/api/team/work` return 404.
+  - `true`: clients that push at the `sessions` detail level have their sessions stored, and git attribution (repo, PR
+    links and commits, sent with `codeburn sync push --attribution`) is kept.
+- `accept_findings` (`CODEBURN_TEAM_ACCEPT_FINDINGS`): whether `POST /v1/findings` is accepted.
+  - `false` (default): the endpoint is not offered and no findings are stored.
+  - `true`: each person's latest `codeburn optimize` snapshot is stored, and the recurring findings appear in the
+    Insights page with the people who have each one.
+- `accept_coaching` (`CODEBURN_TEAM_ACCEPT_COACHING`): whether the daily coaching snapshot is accepted.
+  - `false` (default): `POST /v1/coaching` returns 404 `coaching_disabled`, and the coaching-snapshot insights and the
+    extra columns of "Who might need coaching" stay off.
+  - `true`: one count-only snapshot per person a day is stored from clients that turned coaching sharing on. See
+    "Coaching snapshots" below.
+- `install_mode` (`CODEBURN_TEAM_INSTALL_MODE`): what the generated `/install.sh` and `/install.ps1` do once the
+  machine is connected. It does not change what the server accepts; that is decided by the `accept_*` settings.
+  - `manual` (default): the installer sets up the CLI and enrollment and stops there. Each person decides what to send
+    and turns on automatic sync with `codeburn sync auto enable --accept`. Use this when people should consent to each
+    part themselves.
+  - `all`: the installer also runs `codeburn sync config all on` (send everything this server accepts),
+    `codeburn sync auto enable --accept` (automatic sync on) and `codeburn sync push --since all` (send the existing
+    history, up to the 183-day limit below), without asking. The script prints what it is doing and how to undo it
+    (`codeburn sync config all off`). Use this only for a rollout the organisation has already decided on.
+- `retention_days` (`CODEBURN_TEAM_RETENTION_DAYS`): how long stored data is kept. Raw spans, rollups and sessions older
+  than this many days are deleted on startup and every 24 hours. Default 400. This is separate from the 183-day limit on
+  incoming spans. A value that is not a positive number is ignored.
+- `org_name` (`CODEBURN_TEAM_ORG_NAME`): the organisation's name, shown in the viewer, the discovery document and the
+  consent question the installer asks on a connected machine. Empty (default) makes that question use the server's host.
+- `database_url` (`CODEBURN_TEAM_DATABASE_URL`): PostgreSQL URL. Empty (default) uses SQLite in the data dir. See
+  [Storage](#storage-sqlite-or-postgresql).
+- `public_url` (`CODEBURN_TEAM_PUBLIC_URL`): the address people's machines use to reach the server, written into
+  `/install.sh`, `/install.ps1` and the help page. Give scheme and host, with an optional port and no path
+  (`https://codeburn.example.com`). When unset, the address is taken from the request's `Host` and
+  `X-Forwarded-Proto` headers, which is fine for direct access but should be set behind a proxy.
 
 The server can also distribute the exact CLI build it ships with; see [Installing the client from your server](install.md).
 `CODEBURN_TEAM_CLIENT_PACKAGE` (or `--client-package <path>`) points at the `npm pack` tarball; the Docker image sets it. The image stamps the package version as `<base>-team.<stamp>` (`TEAM_BUILD` build arg, default the
 UTC build time); see the install page. Rolling out a new build is covered in [Client updates](#client-updates).
 
-Each setting except `database_url` can also be set by an environment variable, which wins over the file:
-`CODEBURN_TEAM_ACCEPT_SESSION_DETAIL`, `CODEBURN_TEAM_ACCEPT_FINDINGS` (`true`/`false`, `1`/`0`, `on`/`off`),
-`CODEBURN_TEAM_RETENTION_DAYS`, `CODEBURN_TEAM_ORG_NAME` and `CODEBURN_TEAM_PUBLIC_URL`. This is the easiest way to configure a container.
-The optional `gitlab` block has its own variables; see [GitLab sign-in](#gitlab-sign-in).
+The optional `gitlab` block is described in [GitLab sign-in](#gitlab-sign-in). Environment variables override the file;
+see [Environment variables](#environment-variables) for the full list and the precedence rules.
+
+## Environment variables
+
+Every setting can be given as an environment variable. This is the easiest way to configure a container. Precedence,
+highest first: command-line flags, environment variables, `team-server.json`, built-in defaults. Values from the
+environment are not written back to the file, so unsetting a variable returns to the file's value.
+
+Boolean variables accept `true`, `1`, `yes` or `on`, and `false`, `0`, `no` or `off` (case-insensitive). Any other value
+is ignored, and the file's value is used.
+
+| Variable | File key | Default | Values and meaning |
+| --- | --- | --- | --- |
+| `CODEBURN_TEAM_DATA_DIR` | (flag `--data-dir`) | `~/.codeburn-team` | Directory holding `team-server.json` and, with SQLite, `team.db`. The Docker image sets `/data`. |
+| `CODEBURN_TEAM_DATABASE_URL` | `database_url` | unset (SQLite) | `postgres://user:pw@host:5432/db`. `--database-url` overrides it. See [Storage](#storage-sqlite-or-postgresql). |
+| `CODEBURN_TEAM_ORG_NAME` | `org_name` | empty | Organisation name shown in the viewer, the discovery document and the installer's consent question. Empty makes the question use the server's host. |
+| `CODEBURN_TEAM_PUBLIC_URL` | `public_url` | taken from request headers | `http(s)://host[:port]`, no path. The address written into `/install.sh`, `/install.ps1` and `/help`. `--public-url` overrides it. |
+| `CODEBURN_TEAM_CLIENT_PACKAGE` | (flag `--client-package`) | unset | Path to the `npm pack` tarball of the CLI to serve at `/install/*`. Without it the install endpoints return 404. The Docker image sets it. |
+| `CODEBURN_TEAM_INSTALL_MODE` | `install_mode` | `manual` | `manual`: the installer sets up the CLI and enrollment, and each person chooses what to send. `all`: the installer also sends everything the server accepts, turns on automatic sync and pushes existing history, without asking. See [install_mode](#configuration-team-serverjson). |
+| `CODEBURN_TEAM_ACCEPT_SESSION_DETAIL` | `accept_session_detail` | `false` | Boolean. `true` stores per-session rows and git attribution. `false` drops session detail on ingest. |
+| `CODEBURN_TEAM_ACCEPT_FINDINGS` | `accept_findings` | `false` | Boolean. `true` accepts `POST /v1/findings` and shows findings on Insights. |
+| `CODEBURN_TEAM_ACCEPT_COACHING` | `accept_coaching` | `false` | Boolean. `true` accepts `POST /v1/coaching` and the coaching-snapshot insights. |
+| `CODEBURN_TEAM_RETENTION_DAYS` | `retention_days` | `400` | Positive whole number of days before stored data is deleted. |
+| `CODEBURN_TEAM_GITLAB_URL` | `gitlab.url` | `https://gitlab.com` | GitLab base URL. A subpath (`https://example.com/gitlab`) is allowed. |
+| `CODEBURN_TEAM_GITLAB_CLIENT_ID` | `gitlab.client_id` | unset | OAuth application ID. Sign-in is on only when this and the secret are both set. |
+| `CODEBURN_TEAM_GITLAB_CLIENT_SECRET` | `gitlab.client_secret` | unset | OAuth application secret. Keep it out of files that are committed. |
+| `CODEBURN_TEAM_GITLAB_ADMIN_GROUPS` | `gitlab.admin_groups` | empty | Comma-separated full group paths. Members of these groups (subgroups included) sign in as admins. |
+| `CODEBURN_TEAM_GITLAB_REGISTER_GROUPS` | `gitlab.register_groups` | empty (off) | Comma-separated full group paths whose members may self-register. `*` allows any instance user. |
+| `CODEBURN_TEAM_GITLAB_REGISTER_NOTE` | `gitlab.register_note` | empty | Text shown on the registration page. Blank lines start paragraphs and URLs become links. |
+| `CODEBURN_TEAM_PORT` | (Docker Compose only) | `8787` | Host port the compose file publishes on `127.0.0.1`. The server itself always listens on 8787 inside the container. |
+
+The `--port`, `--host`, `--tls-cert` and `--tls-key` options have no environment variables.
 
 Identity always comes from the device credential, never from the payload. Credentials, enrollment tokens and viewer
 keys are stored only as SHA-256 hashes. Spans older than 183 days (or more than a day in the future) are rejected.
@@ -503,14 +552,24 @@ docker compose -f docker-compose.team.yml exec server node dist/cli.js team admi
 Settings come from the environment or a `.env` file next to the compose file:
 
 ```dotenv
+# Password for the bundled PostgreSQL. Applied when its volume is first created.
 POSTGRES_PASSWORD=change-me
-CODEBURN_TEAM_PORT=8787                 # host port, bound to 127.0.0.1 only
+# Host port, bound to 127.0.0.1 only.
+CODEBURN_TEAM_PORT=8787
+# Organisation name shown in the viewer and in the installer's consent question.
 CODEBURN_TEAM_ORG_NAME=Example Ltd
-CODEBURN_TEAM_PUBLIC_URL=https://codeburn.example.com   # used in /install.sh and /install.ps1
-CODEBURN_TEAM_ACCEPT_SESSION_DETAIL=false
-CODEBURN_TEAM_ACCEPT_FINDINGS=false
-CODEBURN_TEAM_RETENTION_DAYS=400
-# Optional GitLab sign-in; see "GitLab sign-in" above.
+# Address written into /install.sh and /install.ps1 (https, no path).
+CODEBURN_TEAM_PUBLIC_URL=https://codeburn.example.com
+# What the installer does once a machine is connected: manual (each person chooses) or all (send everything accepted,
+# turn on automatic sync, push history without asking).
+# CODEBURN_TEAM_INSTALL_MODE=manual
+# What the server accepts (true/false). Leave commented to keep the team-server.json value (default false).
+# CODEBURN_TEAM_ACCEPT_SESSION_DETAIL=true
+# CODEBURN_TEAM_ACCEPT_FINDINGS=true
+# CODEBURN_TEAM_ACCEPT_COACHING=true
+# Days to keep stored data (default 400).
+# CODEBURN_TEAM_RETENTION_DAYS=400
+# Optional GitLab sign-in; see "GitLab sign-in" above. Sign-in is off unless both client values are set.
 CODEBURN_TEAM_GITLAB_URL=https://gitlab.example.com
 CODEBURN_TEAM_GITLAB_CLIENT_ID=
 CODEBURN_TEAM_GITLAB_CLIENT_SECRET=
@@ -518,6 +577,11 @@ CODEBURN_TEAM_GITLAB_ADMIN_GROUPS=acme/platform-leads
 CODEBURN_TEAM_GITLAB_REGISTER_GROUPS=acme
 CODEBURN_TEAM_GITLAB_REGISTER_NOTE="Questions? Ask in #codeburn on Slack."   # quoted: an unquoted " #" starts a comment
 ```
+
+Compose passes through every variable in the table above except `CODEBURN_TEAM_DATA_DIR` and
+`CODEBURN_TEAM_CLIENT_PACKAGE` (the image sets those) and `CODEBURN_TEAM_DATABASE_URL` (compose points it at the bundled
+PostgreSQL). A variable that is empty or unset leaves the `team-server.json` value in place, so the `.env` example above
+only overrides what you uncomment. The compose file's own comments list each variable.
 
 Change a setting by editing `.env` and running `up -d` again; the server container is recreated and the data stays in
 the `team-data` and `pg-data` volumes. `POSTGRES_PASSWORD` is applied only when the database volume is first
@@ -605,7 +669,44 @@ How it works:
   no retry / edit prompts, and is null until a client sends turn outcomes. `tools` returns MCP tools, skills and
   subagent types with the spend of the calls that used each one (a call that used two counts toward both). `work`
   returns repos and PRs from git attribution, with each session's total spend, and is 404 without
-  `accept_session_detail`.
+  `accept_session_detail`. `outcomes` returns the productivity measures described below; it always answers, with
+  `attribution: false` and no landed-work figures when `accept_session_detail` is off.
+
+## Outcomes
+
+The Outcomes page answers "what did the spend produce?" for the team, project or person the filters select. It never
+uses lines of code. The same section appears on each person's page, with that person's figures beside their own
+previous period, followed by their comparison with the team, the insights about them, their repos and pull requests,
+their MCP tools and skills, and their recent sessions.
+
+Five measures lead the page, and they are meant to be read together:
+
+| Measure | What it is | Needs |
+|---|---|---|
+| Landed commits per active week | Commits in main and not reverted, per person-week with any usage, for people who send attribution | `accept_session_detail` and `codeburn sync push --attribution` |
+| Cost per landed commit | Spend of the attributed sessions / landed commits | the same, and 5 landed commits |
+| One-shot edits | Edit prompts that needed no retry / edit prompts | 10 edit prompts |
+| Corrections | Prompts that told the assistant it got something wrong / prompts, from the latest coaching snapshots | `accept_coaching`, and 20 prompts |
+| Debugging share of spend | Spend on the `debugging` category / spend | nothing extra |
+
+The "All measures" table adds commits made, reverted commits and revert rate (10 commits in main), pull requests
+worked on and cost per pull request (3), session yield (attributed sessions with an edit prompt that landed a commit,
+5 sessions), retries per edit prompt, tool-error, interrupt and override rates (50 calls), cost per hour of assistant
+work, time waiting on tools, reworked files and time to first edit. Below it are a week-by-week table (weeks start on
+Monday, UTC, and a partial first or last week is marked), a table per project, and the work mix by category.
+
+How to read it:
+
+- A dash means the sample is under the floor in brackets above, not zero.
+- Each figure is shown beside the period of equal length immediately before. Coaching figures have no earlier period,
+  because the server keeps only the latest snapshot per person.
+- A commit seen on two sessions counts once. Sessions are matched to commits by time window, so landed work is an
+  estimate.
+- Override rate and cost per hour of assistant work use only the calls and spend of the tools that reported the count
+  in the period (active time comes from Codex, hand-changed edits from Claude Code).
+- A hidden project counts in the totals but gets no project row.
+- A commit count ignores size, a pull request's merge state is not known, and commits made outside an assistant session
+  don't appear. These measure work done with the assistant, not everything a person produced.
 
 ## Insights
 

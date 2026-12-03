@@ -8,6 +8,11 @@ import { getPeople, getPerson, type Breakdown, type Filters, type Meta, type Per
 import { PersonActions } from '../PersonActions'
 import { DailyChart, Spark } from '../DailyChart'
 import { Button, CsvButton, Empty, ErrorNote, LinesChangedNote, Loading, Panel, TablePanel } from '../ui'
+import { OutcomesView } from './Outcomes'
+import { PersonInsights } from './Insights'
+import { Work } from './Work'
+import { Tools } from './Tools'
+import { Sessions } from './Sessions'
 
 const tok = (p: PersonRow) => p.input + p.output + p.cache_read + p.cache_write
 const pct = (r: number | undefined) => (r == null ? '-' : (r * 100).toFixed(0) + '%')
@@ -92,8 +97,22 @@ function Split({ title, items, useLabel }: { title: string; items: Breakdown[]; 
   )
 }
 
-export function PersonDetail({ id, filters, onBack }: { id: string; filters: Filters; onBack?: () => void }) {
+function Section({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="mt-2">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {hint ? <p className="mt-0.5 text-xs text-tertiary-foreground">{hint}</p> : null}
+    </div>
+  )
+}
+
+/**
+ * Everything the server knows about one person, on one page. `filters` carries no person: the sections that are
+ * about this person add it, and the team comparison needs the unfiltered view.
+ */
+export function PersonDetail({ id, filters, hasSessions, onBack }: { id: string; filters: Filters; hasSessions?: boolean; onBack?: () => void }) {
   const q = useQuery({ queryKey: ['person', id, filters], queryFn: () => getPerson(id, filters) })
+  const own = { ...filters, person: id }
   return (
     <div className="flex flex-col gap-4">
       {onBack ? (
@@ -101,7 +120,19 @@ export function PersonDetail({ id, filters, onBack }: { id: string; filters: Fil
           <Button onClick={onBack}>Back to people</Button>
         </div>
       ) : null}
-      {q.isLoading ? <Loading /> : q.error ? <ErrorNote error={q.error} /> : <Detail d={q.data!} />}
+      {q.isLoading ? <Loading /> : q.error ? <ErrorNote error={q.error} /> : (
+        <>
+          <Detail d={q.data!} />
+          <Section title="Outcomes" hint="What the spend produced, and how the work with the assistant went. Compared with this person's own previous period." />
+          <OutcomesView filters={own} personal />
+          {/* The sections below title their own panels and show nothing when they have no data. */}
+          <PersonInsights id={id} filters={filters} />
+          {hasSessions ? <Work filters={own} embedded /> : null}
+          <Tools filters={own} embedded />
+          {hasSessions ? <Sessions filters={own} embedded /> : null}
+          <LinesChangedNote />
+        </>
+      )}
     </div>
   )
 }
@@ -134,7 +165,6 @@ function Detail({ d }: { d: Awaited<ReturnType<typeof getPerson>> }) {
         <Split title="By project" items={d.by_project} />
         <Split title="By category" items={d.by_category} />
       </div>
-      <LinesChangedNote />
     </>
   )
 }

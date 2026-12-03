@@ -287,7 +287,7 @@ export async function tools(store: Store, f: Filters) {
   }
 }
 
-function parseLinks(json: unknown): string[] {
+export function parseLinks(json: unknown): string[] {
   try {
     const v = JSON.parse(String(json ?? '[]'))
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
@@ -298,8 +298,8 @@ function parseLinks(json: unknown): string[] {
 
 /** Attribution rows of a project the owner hid read as 'unknown', with no PR links. */
 const WS_REPO = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE ws.repo END`
-const WS_PROJECT = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE ws.project END`
-const WS_PR_LINKS = `CASE WHEN ws.hidden = 1 THEN '[]' ELSE ws.pr_links END`
+export const WS_PROJECT = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE ws.project END`
+export const WS_PR_LINKS = `CASE WHEN ws.hidden = 1 THEN '[]' ELSE ws.pr_links END`
 
 /**
  * Git attribution: repos and PRs the period's sessions worked on. Spend is the session's total (from the sessions

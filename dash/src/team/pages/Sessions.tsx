@@ -18,7 +18,10 @@ function oneShot(s: SessionRow): string {
   return `${Math.round(s.one_shot_rate * 100)}% (${s.one_shot_turns}/${s.edit_turns})`
 }
 
-export function Sessions({ filters }: { filters: Filters }) {
+const EMBEDDED_ROWS = 25
+
+/** `embedded` is for a section of another page: it shows nothing while there is nothing to show. */
+export function Sessions({ filters, embedded }: { filters: Filters; embedded?: boolean }) {
   const [project, setProject] = useState('')
   const q = useQuery({
     queryKey: ['sessions', filters],
@@ -27,13 +30,14 @@ export function Sessions({ filters }: { filters: Filters }) {
   })
   const all = q.data ?? []
   const projects = useMemo(() => [...new Set(all.map((s) => s.project))].sort(), [all])
-  if (q.isLoading) return <Loading />
+  if (q.isLoading) return embedded ? null : <Loading />
   if (q.error instanceof ApiError && q.error.status === 404) {
-    return <Empty>Session detail is not stored on this server (sessions_disabled).</Empty>
+    return embedded ? null : <Empty>Session detail is not stored on this server (sessions_disabled).</Empty>
   }
   if (q.error) return <ErrorNote error={q.error} />
-  const rows = all.filter((s) => !project || s.project === project)
-  if (!all.length) return <Empty />
+  const matching = all.filter((s) => !project || s.project === project)
+  const rows = embedded ? matching.slice(0, EMBEDDED_ROWS) : matching
+  if (!all.length) return embedded ? null : <Empty />
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2 text-xs text-tertiary-foreground">
@@ -44,7 +48,11 @@ export function Sessions({ filters }: { filters: Filters }) {
             <option key={p} value={p}>{p}</option>
           ))}
         </select>
-        <span>Showing newest {fmtNum(rows.length)} (max 500)</span>
+        <span>
+          {embedded && matching.length > rows.length
+            ? `Showing newest ${fmtNum(rows.length)} of ${fmtNum(matching.length)}. The Sessions page lists them all.`
+            : `Showing newest ${fmtNum(rows.length)} (max 500)`}
+        </span>
       </div>
       <TablePanel
         title="Sessions"

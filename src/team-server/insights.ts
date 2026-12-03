@@ -197,7 +197,7 @@ async function loadAggs(store: Store, f: Filters): Promise<Agg[]> {
   return [...byId.values()]
 }
 
-async function loadSnapshots(store: Store, f: Filters): Promise<Map<string, { at: string; snap: CoachingSnapshot }>> {
+export async function loadSnapshots(store: Store, f: Filters): Promise<Map<string, { at: string; snap: CoachingSnapshot }>> {
   const out = new Map<string, { at: string; snap: CoachingSnapshot }>()
   let sql = 'SELECT c.person_id AS person_id, c.captured_at AS captured_at, c.json AS json FROM coaching c JOIN people p ON p.id = c.person_id WHERE 1 = 1'
   const params: unknown[] = []

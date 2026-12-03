@@ -17,14 +17,19 @@ services:
         condition: service_healthy
     environment:
       CODEBURN_TEAM_DATABASE_URL: postgres://codeburn:${POSTGRES_PASSWORD:-codeburn}@postgres:5432/codeburn_team
-      # These override team-server.json in the data volume.
+      # Every variable below is optional. Empty (the default here) leaves the team-server.json value in place;
+      # a value set in .env overrides it. See docs/team/server.md#environment-variables.
+      # The image already sets CODEBURN_TEAM_DATA_DIR=/data and CODEBURN_TEAM_CLIENT_PACKAGE=/app/client/codeburn-team.tgz.
       CODEBURN_TEAM_ORG_NAME: ${CODEBURN_TEAM_ORG_NAME:-}
       # Public base URL used in /install.sh and /install.ps1 (set it to your https URL; empty derives it from the request Host).
-      # The image already sets CODEBURN_TEAM_CLIENT_PACKAGE=/app/client/codeburn-team.tgz.
       CODEBURN_TEAM_PUBLIC_URL: ${CODEBURN_TEAM_PUBLIC_URL:-}
-      CODEBURN_TEAM_ACCEPT_SESSION_DETAIL: ${CODEBURN_TEAM_ACCEPT_SESSION_DETAIL:-false}
-      CODEBURN_TEAM_ACCEPT_FINDINGS: ${CODEBURN_TEAM_ACCEPT_FINDINGS:-false}
-      CODEBURN_TEAM_RETENTION_DAYS: ${CODEBURN_TEAM_RETENTION_DAYS:-400}
+      # What the install scripts do once a machine is connected: manual (each person chooses) or all (send everything accepted, auto-sync, push history).
+      CODEBURN_TEAM_INSTALL_MODE: ${CODEBURN_TEAM_INSTALL_MODE:-}
+      # true/false (also 1/0, yes/no, on/off).
+      CODEBURN_TEAM_ACCEPT_SESSION_DETAIL: ${CODEBURN_TEAM_ACCEPT_SESSION_DETAIL:-}
+      CODEBURN_TEAM_ACCEPT_FINDINGS: ${CODEBURN_TEAM_ACCEPT_FINDINGS:-}
+      CODEBURN_TEAM_ACCEPT_COACHING: ${CODEBURN_TEAM_ACCEPT_COACHING:-}
+      CODEBURN_TEAM_RETENTION_DAYS: ${CODEBURN_TEAM_RETENTION_DAYS:-}
       # Optional GitLab sign-in (docs/team/server.md#gitlab-sign-in). Empty values leave the team-server.json settings in place.
       CODEBURN_TEAM_GITLAB_URL: ${CODEBURN_TEAM_GITLAB_URL:-}
       CODEBURN_TEAM_GITLAB_CLIENT_ID: ${CODEBURN_TEAM_GITLAB_CLIENT_ID:-}
