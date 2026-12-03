@@ -1,0 +1,49 @@
+# Internal GitLab build for the CodeBurn team server. This file does not exist
+# upstream, so merging upstream/main never conflicts with it.
+#
+# Builds Dockerfile.team with Kaniko (no privileged runner or docker-in-docker)
+# and pushes it to this project's container registry:
+#   $CI_REGISTRY_IMAGE:<base>-team.<stamp>   every build, e.g. 0.9.27-team.202612031415
+#   $CI_REGISTRY_IMAGE:<short-sha>           every build
+#   $CI_REGISTRY_IMAGE:latest                default branch
+#   $CI_REGISTRY_IMAGE:<tag>                 git tags
+#
+# <base>-team.<stamp> is the same version the image stamps into the CLI package
+# it serves to team members (TEAM_BUILD build arg, see Dockerfile.team).
+
+stages: [package]
+
+build_docker:
+  stage: package
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
+  timeout: 1h
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+  script:
+    - mkdir -p /kaniko/.docker
+    - |
+      cat > /kaniko/.docker/config.json <<EOF
+      {"auths":{"${CI_REGISTRY}":{"auth":"$(printf '%s:%s' "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 | tr -d '\n')"}}}
+      EOF
+    - |
+      BASE_VERSION=$(sed -n 's/^  "version": "\([^"+-]*\).*/\1/p' package.json | head -n 1)
+      if [ -z "$BASE_VERSION" ]; then echo "Could not read the version from package.json"; exit 1; fi
+      TEAM_BUILD=$(date -u +%Y%m%d%H%M)
+      BUILD_VERSION="${BASE_VERSION}-team.${TEAM_BUILD}"
+      EXTRA_DEST=""
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then EXTRA_DEST="--destination ${CI_REGISTRY_IMAGE}:latest"; fi
+      if [ -n "$CI_COMMIT_TAG" ]; then EXTRA_DEST="--destination ${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"; fi
+      echo "Building image ${CI_REGISTRY_IMAGE}:${BUILD_VERSION}"
+      /kaniko/executor \
+        --context "${CI_PROJECT_DIR}" \
+        --dockerfile "${CI_PROJECT_DIR}/Dockerfile.team" \
+        --skip-tls-verify-registry "${CI_REGISTRY}" \
+        --build-arg "TEAM_BUILD=${TEAM_BUILD}" \
+        --cache=true \
+        --cache-repo "${CI_REGISTRY_IMAGE}/cache" \
+        --destination "${CI_REGISTRY_IMAGE}:${BUILD_VERSION}" \
+        --destination "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" \
+        $EXTRA_DEST
