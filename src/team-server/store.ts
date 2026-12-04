@@ -904,6 +904,9 @@ export class Store {
   async ingestSpans(personId: string, deviceId: string, spans: SpanRecord[], withSessions: boolean): Promise<{ stored: number; conflicts: number }> {
     if (spans.length === 0) return { stored: 0, conflicts: 0 }
     return this.db.tx(async q => {
+      // Concurrent batches for one person each delete and re-insert the same day's daily_usage rows; without
+      // this lock the second insert hits daily_usage_pkey (and could roll up a stale snapshot of the spans).
+      if (this.db.kind === 'postgres') await q.all('SELECT pg_advisory_xact_lock(7206, hashtext(?))', [personId])
       const days = new Set<string>()
       const traces = new Set<string>()
       const existing = new Map<string, { person_id: string; day: string; trace_id: string }>()
