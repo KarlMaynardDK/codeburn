@@ -151,6 +151,8 @@ export function schemaStatements(real: string, int: string): string[] {
     `CREATE INDEX IF NOT EXISTS daily_names_day ON daily_names (day)`,
     `CREATE TABLE IF NOT EXISTS sessions (trace_id TEXT NOT NULL, person_id TEXT NOT NULL, project TEXT NOT NULL, started TEXT NOT NULL, duration_ms ${int} NOT NULL, calls ${int} NOT NULL, cost ${real} NOT NULL, PRIMARY KEY (person_id, trace_id))`,
     `CREATE TABLE IF NOT EXISTS findings (person_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, json TEXT NOT NULL)`,
+    // One findings snapshot per person per day (the day's last), so the Insights table can show progress against an earlier day.
+    `CREATE TABLE IF NOT EXISTS findings_history (person_id TEXT NOT NULL, day TEXT NOT NULL, captured_at TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (person_id, day))`,
     // The latest coaching snapshot per person (counts the client computed locally: corrections, time to first edit, rework).
     `CREATE TABLE IF NOT EXISTS coaching (person_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, json TEXT NOT NULL)`,
     // Git attribution (`codeburn sync push --attribution`): which repo and PRs a session worked on, and its commits.
@@ -704,6 +706,11 @@ export class Store {
          ON CONFLICT (person_id) DO NOTHING`, [toId, fromId])
       await q.all('DELETE FROM findings WHERE person_id = ?', [fromId])
       await q.all(
+        `INSERT INTO findings_history (person_id, day, captured_at, json)
+         SELECT ?, day, captured_at, json FROM findings_history WHERE person_id = ? AND 1=1
+         ON CONFLICT (person_id, day) DO NOTHING`, [toId, fromId])
+      await q.all('DELETE FROM findings_history WHERE person_id = ?', [fromId])
+      await q.all(
         `INSERT INTO coaching (person_id, captured_at, json)
          SELECT ?, captured_at, json FROM coaching WHERE person_id = ? AND 1=1
          ON CONFLICT (person_id) DO NOTHING`, [toId, fromId])
@@ -731,7 +738,7 @@ export class Store {
       const [c] = await q.all('SELECT COUNT(*) AS n FROM spans WHERE person_id = ?', [id])
       const spans = Number(c?.n ?? 0)
       if (spans > 0 && !force) return { deleted: false as const, reason: 'has_usage' as const, spans }
-      for (const t of ['spans', 'daily_usage', 'daily_names', 'sessions', 'findings', 'coaching', 'work_sessions', 'work_commits', 'hidden_projects', 'team_admins', 'devices', 'enrollments', 'sso_sessions']) {
+      for (const t of ['spans', 'daily_usage', 'daily_names', 'sessions', 'findings', 'findings_history', 'coaching', 'work_sessions', 'work_commits', 'hidden_projects', 'team_admins', 'devices', 'enrollments', 'sso_sessions']) {
         await q.all(`DELETE FROM ${t} WHERE person_id = ?`, [id])
       }
       await q.all('DELETE FROM people WHERE id = ?', [id])
@@ -999,6 +1006,11 @@ export class Store {
     await this.all(
       `INSERT INTO findings (person_id, captured_at, json) VALUES (?, ?, ?)
        ON CONFLICT (person_id) DO UPDATE SET captured_at = excluded.captured_at, json = excluded.json`, [personId, capturedAt, json])
+    // The latest snapshot stays in `findings`; history keeps the last one of each day. An older resend never replaces a newer one.
+    await this.all(
+      `INSERT INTO findings_history (person_id, day, captured_at, json) VALUES (?, ?, ?, ?)
+       ON CONFLICT (person_id, day) DO UPDATE SET captured_at = excluded.captured_at, json = excluded.json
+       WHERE findings_history.captured_at <= excluded.captured_at`, [personId, capturedAt.slice(0, 10), capturedAt, json])
   }
 
   async saveCoaching(personId: string, capturedAt: string, json: string): Promise<void> {
@@ -1017,6 +1029,7 @@ export class Store {
       const del = await q.all('DELETE FROM spans WHERE day < ? RETURNING span_id', [cutoffDay])
       await q.all('DELETE FROM daily_usage WHERE day < ?', [cutoffDay])
       await q.all('DELETE FROM daily_names WHERE day < ?', [cutoffDay])
+      await q.all('DELETE FROM findings_history WHERE day < ?', [cutoffDay])
       await q.all('DELETE FROM sessions WHERE started < ?', [cutoff])
       await q.all('DELETE FROM work_sessions WHERE ended < ?', [cutoff])
       await q.all('DELETE FROM work_commits WHERE ts < ?', [cutoff])

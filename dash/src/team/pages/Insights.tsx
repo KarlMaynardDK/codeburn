@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { cn, fmtNum, usd } from '@/lib/utils'
-import { getCoaching, getInsights, type CoachingRow, type EvidenceTable, type Filters, type Insight, type InsightKind } from '../lib/api'
+import { getCoaching, getInsights, type CoachingRow, type EvidenceTable, type Filters, type Finding, type Insight, type InsightKind } from '../lib/api'
 import { Empty, ErrorNote, Loading, Panel, TablePanel } from '../ui'
 
 const FLAG_LABELS: Record<string, string> = {
@@ -256,6 +256,18 @@ const emptyMedians = () => ({
   tool_error_rate: null as number | null,
 })
 
+/** One line on how a finding moved since each person's earlier snapshot. */
+function findingProgress(f: Finding): string {
+  switch (f.trend) {
+    case 'new': return 'New'
+    case 'resolved': return `Resolved (was ${usd(f.estimated_savings_usd)})`
+    case 'down': return `Improving: ${usd(Math.abs(f.change_usd ?? 0))} less`
+    case 'up': return `Worse: ${usd(f.change_usd ?? 0)} more`
+    case 'same': return 'No change'
+    default: return ''
+  }
+}
+
 export function Insights({ filters }: { filters: Filters }) {
   const q = useQuery({ queryKey: ['insights', filters], queryFn: () => getInsights(filters) })
   const c = useQuery({ queryKey: ['coaching', filters], queryFn: () => getCoaching(filters) })
@@ -265,7 +277,10 @@ export function Insights({ filters }: { filters: Filters }) {
   const coaching = c.data
   const rows = coaching?.rows ?? []
   if (!insights.length && !findings.length && !rows.length) return <Empty>Nothing notable for this period.</Empty>
-  const total = findings.reduce((s, f) => s + (f.estimated_savings_usd || 0), 0)
+  const open = findings.filter((f) => f.trend !== 'resolved')
+  const total = open.reduce((s, f) => s + (f.estimated_savings_usd || 0), 0)
+  const resolvedTotal = findings.filter((f) => f.trend === 'resolved').reduce((s, f) => s + (f.estimated_savings_usd || 0), 0)
+  const resolvedCount = findings.length - open.length
   return (
     <div className="flex flex-col gap-4">
       {rows.length ? <CoachingTable rows={rows} medians={coaching!.medians} enabled={coaching!.coaching_enabled} /> : null}
@@ -285,16 +300,26 @@ export function Insights({ filters }: { filters: Filters }) {
       })}
       {findings.length ? (
         <TablePanel
-          title={`Recurring optimize findings (est. savings ${usd(total)})`}
+          title={`Recurring optimize findings (est. savings ${usd(total)}${resolvedCount ? `, ${usd(resolvedTotal)} resolved` : ''})`}
           filename="team-findings.csv"
           columns={[
             { key: 'title', label: 'Finding' },
             { key: 'people', label: 'People', num: true },
             { key: 'names', label: 'Who' },
             { key: 'savings', label: 'Est. savings', num: true },
+            { key: 'progress', label: 'Progress' },
+            { key: 'first_seen', label: 'First seen' },
           ]}
-          rows={findings.map((f) => ({ title: f.title, people: fmtNum(f.people), names: (f.names ?? []).join(', '), savings: usd(f.estimated_savings_usd) }))}
-          csv={findings.map((f) => [f.title, f.people, (f.names ?? []).join('; '), f.estimated_savings_usd])}
+          rows={findings.map((f) => ({
+            title: f.title,
+            people: f.trend === 'resolved' ? '' : fmtNum(f.people),
+            names: (f.names ?? []).join(', '),
+            savings: usd(f.estimated_savings_usd),
+            progress: findingProgress(f),
+            first_seen: f.first_seen ?? '',
+          }))}
+          csvHeaders={['Finding', 'People', 'Who', 'Est. savings', 'Trend', 'Change (USD)', 'First seen']}
+          csv={findings.map((f) => [f.title, f.people, (f.names ?? []).join('; '), f.estimated_savings_usd, f.trend ?? '', f.change_usd ?? '', f.first_seen ?? ''])}
         />
       ) : null}
     </div>

@@ -329,7 +329,16 @@ export type Insight = {
   evidence?: EvidenceTable[]
   action?: string
 }
-export type Finding = { title: string; people: number; names?: string[]; estimated_savings_usd: number }
+export type Finding = {
+  title: string
+  people: number
+  names?: string[]
+  estimated_savings_usd: number
+  /** Progress against each person's earlier snapshot; absent until there is one. 'resolved' rows are gone from the latest snapshots. */
+  trend?: 'new' | 'up' | 'down' | 'same' | 'resolved'
+  change_usd?: number
+  first_seen?: string
+}
 export type CoachingRow = {
   person_id: string
   name: string

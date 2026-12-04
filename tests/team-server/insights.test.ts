@@ -294,5 +294,29 @@ describe.each(BACKENDS)('team insights (%s)', backend => {
       const f = (await v.get('/api/team/insights')).json.findings.find((x: any) => x.title === 'Cache misses')
       expect(f).toMatchObject({ people: 2, names: ['Ann', 'Bob'], estimated_savings_usd: 6 })
     })
+
+    it('shows progress on findings against the previous day snapshot', async () => {
+      t = await startServer(backend, { accept_findings: true })
+      const [a] = await people(['Ann'])
+      const send = (captured_at: string, items: Array<[string, number]>) => post(t.base, '/v1/findings',
+        { captured_at, findings: { findings: items.map(([id, estimatedSavingsUSD]) => ({ id, title: `T-${id}`, estimatedSavingsUSD })) } },
+        { authorization: `Bearer ${a!.cred}` })
+      const v = await viewerClient(t)
+      const get = async () => (await v.get('/api/team/insights')).json.findings as Array<any>
+
+      await send('2026-11-01T09:00:00.000Z', [['cache', 10], ['retry', 4], ['shell', 2]])
+      expect((await get()).every(x => x.trend === undefined)).toBe(true) // no earlier day yet
+      await send('2026-11-01T18:00:00.000Z', [['cache', 10], ['retry', 4], ['shell', 2]]) // same day replaces, still no baseline
+      expect((await get()).every(x => x.trend === undefined)).toBe(true)
+
+      await send('2026-11-02T09:00:00.000Z', [['cache', 6], ['retry', 4], ['mcp', 5]])
+      const rows = await get()
+      const by = (id: string) => rows.find(x => x.title === `T-${id}`)
+      expect(by('cache')).toMatchObject({ trend: 'down', estimated_savings_usd: 6, first_seen: '2026-11-01' })
+      expect(by('cache').change_usd).toBeCloseTo(-4)
+      expect(by('retry')).toMatchObject({ trend: 'same' })
+      expect(by('mcp')).toMatchObject({ trend: 'new', first_seen: '2026-11-02' })
+      expect(by('shell')).toMatchObject({ trend: 'resolved', people: 0, estimated_savings_usd: 2 })
+    })
   })
 })

@@ -67,6 +67,16 @@ export interface Finding {
   people: number
   names: string[]
   estimated_savings_usd: number
+  /**
+   * Progress against each person's snapshot from an earlier day. 'new': not in any earlier snapshot. 'resolved': in an
+   * earlier snapshot, gone now (people is 0 and estimated_savings_usd is what it was). Absent when nobody has an earlier
+   * snapshot yet.
+   */
+  trend?: 'new' | 'up' | 'down' | 'same' | 'resolved'
+  /** Current minus earlier savings for the same finding; set for 'up', 'down' and 'same'. */
+  change_usd?: number
+  /** First day any snapshot in the history carried this finding. */
+  first_seen?: string
 }
 
 const n = (v: unknown) => Number(v ?? 0)
@@ -586,29 +596,96 @@ export async function coachingOverview(store: Store, f: Filters, opts: { include
   return { rows, medians, coaching_enabled: opts.includeCoaching }
 }
 
-/** Groups optimize findings by id across people; savings are summed per person-snapshot. */
+type FindingDoc = { findings?: Array<{ id?: string; title?: string; estimatedSavingsUSD?: number }> }
+
+/** A snapshot's findings by id (title when there is no id), each with its title and savings. */
+function snapshotFindings(json: unknown): Map<string, { title: string; savings: number }> {
+  const out = new Map<string, { title: string; savings: number }>()
+  let doc: FindingDoc
+  try { doc = JSON.parse(String(json)) } catch { return out }
+  for (const item of Array.isArray(doc?.findings) ? doc.findings : []) {
+    const title = typeof item.title === 'string' ? item.title : null
+    const key = typeof item.id === 'string' ? item.id : title
+    if (!key || !title) continue
+    const cur = out.get(key) ?? { title, savings: 0 }
+    cur.savings += Number.isFinite(item.estimatedSavingsUSD) ? Number(item.estimatedSavingsUSD) : 0
+    out.set(key, cur)
+  }
+  return out
+}
+
+/**
+ * Groups optimize findings by id across people; savings are summed per person-snapshot. Each person's latest snapshot is
+ * compared with their newest snapshot from an earlier day to show progress: new, up, down, same, and resolved findings.
+ */
 export async function aggregateFindings(store: Store, f: Filters): Promise<Finding[]> {
   const params: unknown[] = []
-  let sql = 'SELECT fi.person_id AS person_id, p.name AS name, fi.json AS json FROM findings fi JOIN people p ON p.id = fi.person_id WHERE 1 = 1'
+  let sql = 'SELECT fi.person_id AS person_id, p.name AS name, fi.captured_at AS captured_at, fi.json AS json FROM findings fi JOIN people p ON p.id = fi.person_id WHERE 1 = 1'
   if (f.person) { sql += ' AND fi.person_id = ?'; params.push(f.person) }
   { const t = teamClause(f); sql += t.sql; params.push(...t.params) }
   const rows = await store.all(sql, params)
-  const groups = new Map<string, { title: string; people: Map<string, string>; savings: number }>()
-  for (const r of rows) {
-    let doc: { findings?: Array<{ id?: string; title?: string; estimatedSavingsUSD?: number }> }
-    try { doc = JSON.parse(String(r.json)) } catch { continue }
-    for (const item of Array.isArray(doc.findings) ? doc.findings : []) {
-      const title = typeof item.title === 'string' ? item.title : null
-      const key = typeof item.id === 'string' ? item.id : title
-      if (!key || !title) continue
-      const g = groups.get(key) ?? { title, people: new Map<string, string>(), savings: 0 }
-      g.people.set(r.person_id, String(r.name))
-      g.savings += Number.isFinite(item.estimatedSavingsUSD) ? Number(item.estimatedSavingsUSD) : 0
-      groups.set(key, g)
+  const latestDay = new Map<string, string>()
+  for (const r of rows) latestDay.set(r.person_id, String(r.captured_at).slice(0, 10))
+
+  // History for the same people: the baseline is the newest snapshot before their latest day; first_seen is the oldest day.
+  const baseline = new Map<string, { day: string; json: unknown }>()
+  const firstSeen = new Map<string, string>()
+  if (rows.length) {
+    const ids = [...latestDay.keys()]
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200)
+      const hist = await store.all(`SELECT person_id, day, json FROM findings_history WHERE person_id IN (${chunk.map(() => '?').join(',')}) ORDER BY day ASC`, chunk)
+      for (const h of hist) {
+        for (const key of snapshotFindings(h.json).keys()) if (!firstSeen.has(key)) firstSeen.set(key, String(h.day))
+        const latest = latestDay.get(h.person_id)
+        if (latest && String(h.day) < latest) baseline.set(h.person_id, { day: String(h.day), json: h.json })
+      }
     }
   }
-  return [...groups.values()]
-    .map(g => ({ title: g.title, people: g.people.size, names: [...g.people.values()].sort().slice(0, 20), estimated_savings_usd: g.savings }))
-    .sort((a, b) => b.people - a.people || b.estimated_savings_usd - a.estimated_savings_usd)
-    .slice(0, 20)
+
+  const groups = new Map<string, { title: string; people: Map<string, string>; savings: number }>()
+  const before = new Map<string, { title: string; savings: number }>()
+  const baselined = new Set<string>()
+  for (const r of rows) {
+    for (const [key, item] of snapshotFindings(r.json)) {
+      const g = groups.get(key) ?? { title: item.title, people: new Map<string, string>(), savings: 0 }
+      g.people.set(r.person_id, String(r.name))
+      g.savings += item.savings
+      groups.set(key, g)
+    }
+    const b = baseline.get(r.person_id)
+    if (!b) continue
+    baselined.add(r.person_id)
+    for (const [key, item] of snapshotFindings(b.json)) {
+      const cur = before.get(key) ?? { title: item.title, savings: 0 }
+      cur.savings += item.savings
+      before.set(key, cur)
+    }
+  }
+  const haveHistory = baselined.size > 0
+
+  const active: Finding[] = [...groups.entries()].map(([key, g]) => {
+    const out: Finding = { title: g.title, people: g.people.size, names: [...g.people.values()].sort().slice(0, 20), estimated_savings_usd: g.savings }
+    const seen = firstSeen.get(key)
+    if (seen) out.first_seen = seen
+    if (haveHistory) {
+      const prev = before.get(key)
+      if (!prev) out.trend = 'new'
+      else {
+        const delta = g.savings - prev.savings
+        out.trend = Math.abs(delta) < 0.005 ? 'same' : delta > 0 ? 'up' : 'down'
+        out.change_usd = delta
+      }
+    }
+    return out
+  })
+  active.sort((a, b) => b.people - a.people || b.estimated_savings_usd - a.estimated_savings_usd)
+  const top = active.slice(0, 20)
+  if (!haveHistory) return top
+  const resolved: Finding[] = [...before.entries()]
+    .filter(([key]) => !groups.has(key))
+    .map(([key, b]) => ({ title: b.title, people: 0, names: [], estimated_savings_usd: b.savings, trend: 'resolved' as const, ...(firstSeen.get(key) ? { first_seen: firstSeen.get(key)! } : {}) }))
+    .sort((a, b) => b.estimated_savings_usd - a.estimated_savings_usd)
+    .slice(0, 10)
+  return [...top, ...resolved]
 }

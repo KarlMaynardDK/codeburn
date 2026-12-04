@@ -640,7 +640,11 @@ How it works:
 - `POST /v1/traces`: OTLP/HTTP JSON, `Authorization: Bearer cbd_...`. Max 1000 spans and 10 MB per request.
   Re-sending a span id overwrites it, so pushes are idempotent. A span id owned by another person is never
   reassigned.
-- `POST /v1/findings`: `{captured_at, findings}`, only when `accept_findings` is on.
+- `POST /v1/findings`: `{captured_at, findings}`, only when `accept_findings` is on. The latest snapshot per person
+  is what Insights shows; the last snapshot of each day is also kept (until retention) so the "Recurring optimize
+  findings" table can show progress against each person's snapshot from an earlier day: New, Improving, Worse,
+  No change, or Resolved (gone from the latest snapshot), plus the day a finding was first seen. Nothing shows until a
+  person has snapshots from two different days.
 - `POST /v1/coaching`: `{captured_at, coaching}`, only when `accept_coaching` is on (404 `coaching_disabled` otherwise,
   400 `coaching_required` when `coaching` is not an object). The latest snapshot per person is kept.
 - `GET /auth/gitlab/login`, `GET /auth/gitlab/callback`: GitLab sign-in, only when it is configured (404 otherwise).
