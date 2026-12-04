@@ -298,7 +298,13 @@ export function parseLinks(json: unknown): string[] {
 
 /** Attribution rows of a project the owner hid read as 'unknown', with no PR links. */
 const WS_REPO = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE ws.repo END`
-export const WS_PROJECT = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE ws.project END`
+/**
+ * The project a git-attributed session belongs to. Spend is recorded under the name the device reports (the folder it ran
+ * in) while attribution is named from the git remote, and the two differ for a renamed clone or a repo whose folder name
+ * is not its remote's. The session's own trace joins the two, so the project is the name its spend was recorded under;
+ * the attribution's name is only the fallback for a session with no spend on file.
+ */
+export const WS_PROJECT = `CASE WHEN ws.hidden = 1 THEN 'unknown' ELSE COALESCE((SELECT su.project FROM sessions su WHERE su.person_id = ws.person_id AND su.trace_id = ws.trace_id), ws.project) END`
 export const WS_PR_LINKS = `CASE WHEN ws.hidden = 1 THEN '[]' ELSE ws.pr_links END`
 
 /**

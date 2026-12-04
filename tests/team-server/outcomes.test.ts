@@ -149,6 +149,28 @@ describe.each(BACKENDS)('team outcomes (%s)', backend => {
     expect(scoped.by_project[0]).toMatchObject({ project: 'app', cost: 2, people: 1, landed: 0 })
   })
 
+  it('credits commits to the project its spend was recorded under when the git name differs', async () => {
+    t = await startServer(backend, { accept_session_detail: true })
+    const a = await enrollPerson(t, 'Ann')
+    const at = daysAgo(1)
+    // The folder is `etrack_editor`; the remote, and so the attribution, calls it `etrack1_editor`.
+    await send(t, a.cred, [
+      span({ id: 'a1', trace: trace('a'), at, cost: 3, project: 'etrack_editor', attrs: editTurn() }),
+      span({ id: 'b1', trace: trace('b'), at, cost: 2, project: 'app' }),
+    ])
+    await sendAttribution(a.cred, attribution(trace('a'), at, [1, 2].map(k => ({ sha: sha(k) })), { project: 'etrack1_editor' }))
+    await sendAttribution(a.cred, attribution(trace('b'), at, [{ sha: sha(3) }, { sha: sha(4), inMain: false }], { project: 'app' }))
+
+    const o = await outcomes(t.store, range(), { sessionDetail: true, coaching: false })
+    expect(o.by_project.map(p => p.project).sort()).toEqual(['app', 'etrack_editor'])
+    expect(o.by_project.find(p => p.project === 'etrack_editor')).toMatchObject({ cost: 3, commits: 2, landed: 2 })
+    expect(o.by_project.find(p => p.project === 'app')).toMatchObject({ cost: 2, commits: 2, landed: 1 })
+
+    // Filtering by the project name shown on the Projects page finds its commits too.
+    const only = await outcomes(t.store, { ...range(), project: 'etrack_editor' }, { sessionDetail: true, coaching: false })
+    expect(only.current).toMatchObject({ commits: 2, landed: 2 })
+  })
+
   it('pools coaching snapshots and serves the endpoint without session detail', async () => {
     t = await startServer(backend, { accept_coaching: true })
     const a = await enrollPerson(t, 'Ann')
