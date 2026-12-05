@@ -1,0 +1,41 @@
+import { rq, adminLogin, load, save, sameOrigin, ex } from './lib.mjs'
+const st = load()
+const t = (l, r) => console.log(l, '->', r.status, r.text.slice(0,120).replace(/\s+/g,' '))
+console.log('=== cookies')
+const l1 = await rq('POST','/api/team/login',{json:{key:st.key},headers:sameOrigin})
+console.log('login no XFP set-cookie:', l1.headers['set-cookie'])
+const l2 = await rq('POST','/api/team/login',{json:{key:st.key},headers:{...sameOrigin,'x-forwarded-proto':'https'}})
+console.log('login XFP https set-cookie:', l2.headers['set-cookie'])
+const ck = r => r.headers['set-cookie'][0].split(';')[0]
+const c1 = ck(l1)
+t('old cookie before logout GET meta', await rq('GET','/api/team/meta',{headers:{cookie:c1}}))
+const lo = await rq('POST','/api/team/logout',{headers:{...sameOrigin,cookie:c1}}); t('POST logout', lo); console.log(' logout set-cookie:', lo.headers['set-cookie'])
+t('old cookie after logout GET meta', await rq('GET','/api/team/meta',{headers:{cookie:c1}}))
+t('2nd XFP session (c2) still works', await rq('GET','/api/team/meta',{headers:{cookie:ck(l2)}}))
+console.log('=== CSRF (admin cookie)')
+const cookie = st.adminCookie
+const body = n => ({name:'C'+n,email:`csrf${n}@example.test`,team:'alpha'})
+t('(a) no Origin', await rq('POST','/api/team/admin/people',{headers:{cookie},json:body(1)}))
+t('(b) Origin http://evil.example', await rq('POST','/api/team/admin/people',{headers:{cookie,origin:'http://evil.example'},json:body(2)}))
+t('(c) Sec-Fetch-Site: cross-site (+same Origin)', await rq('POST','/api/team/admin/people',{headers:{cookie,origin:`http://127.0.0.1:18787`,'sec-fetch-site':'cross-site'},json:body(3)}))
+t('(c2) Sec-Fetch-Site: cross-site only', await rq('POST','/api/team/admin/people',{headers:{cookie,'sec-fetch-site':'cross-site'},json:body(31)}))
+t('(d) Host evil.example:18787 + Origin http://evil.example:18787', await rq('POST','/api/team/admin/people',{host:'evil.example:18787',headers:{cookie,origin:'http://evil.example:18787'},json:body(4)}))
+t('(e) text/plain JSON + matching Origin', await rq('POST','/api/team/admin/people',{headers:{cookie,origin:'http://127.0.0.1:18787','content-type':'text/plain'},body:JSON.stringify(body(5))}))
+t('(e2) text/plain JSON + Origin: null', await rq('POST','/api/team/admin/people',{headers:{cookie,origin:'null','content-type':'text/plain'},body:JSON.stringify(body(6))}))
+t('(f) Sec-Fetch-Site: same-origin, no Origin', await rq('POST','/api/team/admin/people',{headers:{cookie,'sec-fetch-site':'same-origin'},json:body(7)}))
+console.log('=== device scope')
+const P1c = st.P1.cred
+for (const p of ['/api/team/meta','/api/team/overview','/api/team/people','/api/team/admin/people']) t('Bearer P1 cred GET '+p, await rq('GET',p,{headers:{authorization:'Bearer '+P1c}}))
+t('Bearer P1 cred POST admin/people', await rq('POST','/api/team/admin/people',{headers:{...sameOrigin,authorization:'Bearer '+P1c},json:body(8)}))
+t('P1 cred as cookie value', await rq('GET','/api/team/meta',{headers:{cookie:'cb_team_session='+P1c}}))
+// second device for P1
+const tk = await rq('POST',`/api/team/admin/people/${st.P1.id}/token`,{headers:{...sameOrigin,cookie},json:{}})
+const e = await rq('POST','/v1/enroll',{json:{token:tk.j.token,label:'P1-second'}}); st.P1.cred2 = e.j.credential; save(st); console.log('P1 second device', e.status)
+t('/v1/revoke GET', await rq('GET','/v1/revoke'))
+t('/v1/revoke with P1 cred1', await rq('POST','/v1/revoke',{headers:{authorization:'Bearer '+P1c},json:{}}))
+const empty = {resourceSpans:[]}
+t('P1 cred1 traces after revoke', await rq('POST','/v1/traces',{headers:{authorization:'Bearer '+P1c},json:empty}))
+t('P1 cred2 traces (same person)', await rq('POST','/v1/traces',{headers:{authorization:'Bearer '+st.P1.cred2},json:empty}))
+t('P2 cred traces', await rq('POST','/v1/traces',{headers:{authorization:'Bearer '+st.P2.cred},json:empty}))
+t('P1 member session meta', await rq('GET','/api/team/meta',{headers:{cookie:st.P1.cookie}}))
+// A2 follow-up: attacker device submits as victim

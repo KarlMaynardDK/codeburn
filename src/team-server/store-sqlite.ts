@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { Db, Querier, Row } from './store.js'
 
-type Stmt = { all(...p: unknown[]): Row[] }
+type Stmt = { all(...p: unknown[]): Row[]; setReadBigInts(enabled: boolean): void }
 type Handle = { prepare(sql: string): Stmt; exec(sql: string): void; close(): void }
 type Ctor = new (path: string) => Handle
 
@@ -39,8 +39,20 @@ export function openSqlite(dataDir: string): Db {
     chain = run.catch(() => undefined)
     return run
   }
-  const exec = (sql: string, params: unknown[] = []): Row[] =>
-    handle.prepare(sql).all(...params).map(r => ({ ...r }))
+  // Integers are read as BigInt and narrowed here. Left to the driver, an integer above 2^53 (a SUM over stored
+  // values can get there) throws, and one such row would fail every report that reads it; a rounded total doesn't.
+  const exec = (sql: string, params: unknown[] = []): Row[] => {
+    const stmt = handle.prepare(sql)
+    stmt.setReadBigInts(true)
+    return stmt.all(...params).map(r => {
+      const row: Row = {}
+      for (const k of Object.keys(r)) {
+        const v = r[k]
+        row[k] = typeof v === 'bigint' ? Number(v) : v
+      }
+      return row
+    })
+  }
   const inner: Querier = { all: async (sql, params) => exec(sql, params) }
   return {
     kind: 'sqlite',

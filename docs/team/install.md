@@ -22,7 +22,9 @@ Windows PowerShell:
 
 The script checks for Node.js 22.13+ and npm. Both the public `codeburn` package and `codeburn-team` provide the `codeburn`
 command, so if the public package is installed globally it prints "Replacing the public codeburn package with your team's
-build" and runs `npm uninstall -g codeburn` first. It then runs `npm install -g https://codeburn.example.com/install/codeburn-team-<version>.tgz`,
+build" and runs `npm uninstall -g codeburn` first. It then downloads `https://codeburn.example.com/install/codeburn-team-<version>.tgz` to a temporary file, checks it
+against the sha256 written into the script (stopping with "the downloaded package does not match its checksum" and
+installing nothing if they differ), runs `npm install -g` on that verified file,
 then `codeburn sync setup <server> --token <token>` (this shows what will be sent) and `codeburn sync auto enable`.
 The installer never passes an accept flag: `auto enable` prints its disclosure and stops until you run
 `codeburn sync auto enable --accept` yourself. Without `--token` it only installs the CLI. Add `--detail sessions`
@@ -64,7 +66,9 @@ codeburn sync push --since all       # re-send up to six months, so the team's n
 ```
 
 With `install_mode: all` it also runs `codeburn sync config all on` first. Re-sending is safe: the server replaces
-calls it already has instead of counting them twice. Anything else, including no answer when there is no terminal
+calls it already has instead of counting them twice. Re-sent calls do count against the device's allowance
+(`ingest_spans_per_day` in [server.md](server.md)); a device that runs out is told to wait and finishes on later
+pushes, and restarting the server refills every allowance if a whole team re-sends at once. Anything else, including no answer when there is no terminal
 (for example under a deployment tool), counts as **no**: nothing is accepted, automatic sync stays paused if the build
 sends new fields, and the installer prints those three commands to run later.
 

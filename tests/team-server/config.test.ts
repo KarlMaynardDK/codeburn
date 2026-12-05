@@ -31,8 +31,26 @@ describe('team server config env overrides', () => {
     vi.stubEnv('CODEBURN_TEAM_RETENTION_DAYS', '-5')
     vi.stubEnv('CODEBURN_TEAM_ORG_NAME', '')
     expect(loadConfig(dir)).toEqual({
-      accept_session_detail: true, accept_findings: false, accept_coaching: false, install_mode: 'manual', retention_days: 400, org_name: '',
+      accept_session_detail: true, accept_findings: false, accept_coaching: false, install_mode: 'manual', retention_days: 400, org_name: '', trust_proxy: false, ingest_spans_per_day: 5000,
     })
+  })
+
+  it('reads trust_proxy from the file and the environment', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cb-team-cfg-'))
+    await writeFile(join(dir, 'team-server.json'), JSON.stringify({ trust_proxy: true }))
+    expect(loadConfig(dir).trust_proxy).toBe(true)
+    vi.stubEnv('CODEBURN_TEAM_TRUST_PROXY', 'false')
+    expect(loadConfig(dir).trust_proxy).toBe(false)
+  })
+
+  it('reads ingest_spans_per_day from the file and the environment, ignoring invalid values', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cb-team-cfg-'))
+    await writeFile(join(dir, 'team-server.json'), JSON.stringify({ ingest_spans_per_day: 250 }))
+    expect(loadConfig(dir).ingest_spans_per_day).toBe(250)
+    vi.stubEnv('CODEBURN_TEAM_INGEST_SPANS_PER_DAY', 'lots')
+    expect(loadConfig(dir).ingest_spans_per_day).toBe(250)
+    vi.stubEnv('CODEBURN_TEAM_INGEST_SPANS_PER_DAY', '0')
+    expect(loadConfig(dir).ingest_spans_per_day).toBe(0)
   })
 
   it('reads accept_coaching from the file and the environment', async () => {

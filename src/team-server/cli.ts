@@ -170,12 +170,13 @@ export function registerTeamCommands(program: Command): void {
       } catch (err) { fail(err) }
     })
 
-  storeOpts(admin.command('list').description('List people, fleets and their devices'))
+  storeOpts(admin.command('list').description('List people, fleets, their devices, and viewer keys'))
     .action(async (opts: StoreFlags) => {
       try {
         await withStore(opts, async store => {
           const people = await store.listPeople()
           const fleets = await store.listFleets()
+          for (const v of await store.listViewers()) process.stdout.write(`${v.id}  VIEWER KEY ${v.name}  created ${v.created_at}${v.revoked_at ? '  REVOKED' : ''}\n`)
           if (people.length === 0 && fleets.length === 0) { process.stdout.write('No people yet. Use `codeburn team admin add-person`.\n'); return }
           for (const f of fleets) process.stdout.write(`${f.id}  FLEET ${f.name}  [${f.team}]  source ${f.source}  ${f.members} members, ${f.devices} devices${f.revoked_at ? '  REVOKED' : ''}\n`)
           const grants = await store.listTeamAdmins()
@@ -190,13 +191,15 @@ export function registerTeamCommands(program: Command): void {
       } catch (err) { fail(err) }
     })
 
-  storeOpts(admin.command('revoke <id>').description('Revoke a person (all devices), a fleet (all its devices) or a single device by id'))
+  storeOpts(admin.command('revoke <id>').description('Revoke a person (all devices), a fleet (all its devices), a single device, or a viewer key (ids from `admin list`)'))
     .action(async (id: string, opts: StoreFlags) => {
       try {
         await withStore(opts, async store => {
           const kind = await store.revoke(id)
-          if (!kind) { process.stderr.write(`codeburn team: no active person, fleet or device with id ${id}\n`); process.exitCode = 1; return }
-          process.stdout.write(`Revoked ${kind} ${id}. Its credentials now receive 401.\n`)
+          if (!kind) { process.stderr.write(`codeburn team: no active person, fleet, device or viewer key with id ${id}\n`); process.exitCode = 1; return }
+          process.stdout.write(kind === 'viewer'
+            ? `Revoked viewer key ${id}. The key and every session opened with it now receive 401.\n`
+            : `Revoked ${kind} ${id}. Its credentials now receive 401.\n`)
         })
       } catch (err) { fail(err) }
     })

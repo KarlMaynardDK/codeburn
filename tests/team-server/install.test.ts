@@ -227,3 +227,52 @@ describe('add-person / rotate-enrollment output', () => {
     expect(out).toContain('curl -fsSL https://pub.example.com/install.sh')
   })
 })
+
+describe('installer package checksum', () => {
+  let t: TestServer | undefined
+  afterEach(async () => { await t?.cleanup(); t = undefined })
+
+  it('both installers install the downloaded, verified file rather than the URL', async () => {
+    const { pkg } = await makePackage()
+    const { installShScript, installPs1Script } = await import('../../src/team-server/client-package.js')
+    const sh = installShScript('https://cb.example.com', pkg)
+    expect(sh).toContain(`PKG_SHA256='${pkg.sha256}'`)
+    expect(sh).toContain('"$PKG_URL" "$PKG_FILE" "$PKG_SHA256" || exit 1\n  npm install -g "$PKG_FILE"')
+    expect(sh).not.toContain('npm install -g "$PKG_URL"')
+    const ps1 = installPs1Script('https://cb.example.com', pkg)
+    expect(ps1).toContain(`$PkgSha256 = '${pkg.sha256}'`)
+    expect(ps1.indexOf('Get-FileHash -LiteralPath $PkgFile -Algorithm SHA256')).toBeGreaterThan(ps1.indexOf('Invoke-WebRequest -Uri $PkgUrl -OutFile $PkgFile'))
+    expect(ps1.indexOf('& npm install -g $PkgFile')).toBeGreaterThan(ps1.indexOf('if ($PkgActual -ne $PkgSha256) { Fail'))
+    expect(ps1).not.toContain('npm install -g $PkgUrl')
+  })
+
+  it('the install.sh download step keeps a matching package and refuses a mismatching one', async () => {
+    const { execFile } = await import('node:child_process')
+    const { existsSync, readFileSync } = await import('node:fs')
+    const { FETCH_AND_VERIFY_JS } = await import('../../src/team-server/client-package.js')
+    // It is placed inside single quotes in the script.
+    expect(FETCH_AND_VERIFY_JS).not.toContain("'")
+    const { pkg, bytes } = await makePackage()
+    t = await startServer('sqlite', {}, undefined, pkg)
+    const dir = await mkdtemp(join(tmpdir(), 'cb-verify-'))
+    const run = (url: string, file: string, sha: string) => new Promise<{ code: number; stderr: string }>(resolve => {
+      execFile(process.execPath, ['-e', FETCH_AND_VERIFY_JS, url, file, sha], (err, _out, stderr) =>
+        resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, stderr }))
+    })
+
+    const good = join(dir, 'good.tgz')
+    expect(await run(t.base + pkg.path, good, pkg.sha256)).toEqual({ code: 0, stderr: '' })
+    expect(readFileSync(good).equals(bytes)).toBe(true)
+
+    const bad = join(dir, 'bad.tgz')
+    const mismatch = await run(t.base + pkg.path, bad, 'f'.repeat(64))
+    expect(mismatch.code).toBe(2)
+    expect(mismatch.stderr).toContain('does not match its checksum')
+    expect(existsSync(bad)).toBe(false)
+
+    const missing = await run(t.base + '/install/codeburn-team-9.9.9.tgz', bad, pkg.sha256)
+    expect(missing.code).toBe(1)
+    expect(missing.stderr).toContain('could not download the package: HTTP 404')
+    expect(existsSync(bad)).toBe(false)
+  })
+})

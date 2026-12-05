@@ -23,6 +23,10 @@ services:
       CODEBURN_TEAM_ORG_NAME: ${CODEBURN_TEAM_ORG_NAME:-}
       # Public base URL used in /install.sh and /install.ps1 (set it to your https URL; empty derives it from the request Host).
       CODEBURN_TEAM_PUBLIC_URL: ${CODEBURN_TEAM_PUBLIC_URL:-}
+      # Set to true when the server is only reachable through a reverse proxy that sets X-Forwarded-For (see docs/team/server.md#tls-and-reverse-proxy).
+      CODEBURN_TEAM_TRUST_PROXY: ${CODEBURN_TEAM_TRUST_PROXY:-}
+      # Calls one device may send per day on average (default 5000); it can send 180 days' worth at once. 0 turns the limit off.
+      CODEBURN_TEAM_INGEST_SPANS_PER_DAY: ${CODEBURN_TEAM_INGEST_SPANS_PER_DAY:-}
       # What the install scripts do once a machine is connected: manual (each person chooses) or all (send everything accepted, auto-sync, push history).
       CODEBURN_TEAM_INSTALL_MODE: ${CODEBURN_TEAM_INSTALL_MODE:-}
       # true/false (also 1/0, yes/no, on/off).

@@ -22,6 +22,17 @@ export interface TeamServerConfig {
   database_url?: string
   /** Externally reachable base URL (https://codeburn.example.com), used in generated install scripts. */
   public_url?: string
+  /**
+   * The server is reachable only through a reverse proxy that sets X-Forwarded-For. Sign-in and enrollment failures
+   * are then counted per forwarded client address instead of per socket peer, which behind a proxy is always the proxy.
+   * Leave off when served directly: the header would be the caller's to forge.
+   */
+  trust_proxy: boolean
+  /**
+   * Spans one device may send to /v1/traces per day, averaged: a device can send up to 180 days of this at once (its
+   * first sync, or a re-push of its history) and then earns one day's worth per day. 0 turns the limit off.
+   */
+  ingest_spans_per_day: number
   /** GitLab sign-in for the viewer; present only when client_id and client_secret are both set. */
   gitlab?: GitlabConfig
 }
@@ -99,6 +110,8 @@ export const DEFAULT_CONFIG: TeamServerConfig = {
   install_mode: 'manual',
   retention_days: 400,
   org_name: '',
+  trust_proxy: false,
+  ingest_spans_per_day: 5000,
 }
 
 export function resolveDataDir(flag?: string): string {
@@ -116,7 +129,7 @@ function envBool(name: string): boolean | undefined {
 
 /**
  * Environment overrides (CODEBURN_TEAM_ACCEPT_SESSION_DETAIL, CODEBURN_TEAM_ACCEPT_FINDINGS, CODEBURN_TEAM_ACCEPT_COACHING,
- * CODEBURN_TEAM_INSTALL_MODE, CODEBURN_TEAM_RETENTION_DAYS, CODEBURN_TEAM_ORG_NAME, CODEBURN_TEAM_PUBLIC_URL, CODEBURN_TEAM_GITLAB_*) win over
+ * CODEBURN_TEAM_INSTALL_MODE, CODEBURN_TEAM_RETENTION_DAYS, CODEBURN_TEAM_ORG_NAME, CODEBURN_TEAM_PUBLIC_URL, CODEBURN_TEAM_TRUST_PROXY, CODEBURN_TEAM_INGEST_SPANS_PER_DAY, CODEBURN_TEAM_GITLAB_*) win over
  * team-server.json, so container deployments can be configured without editing a file inside the data volume.
  */
 function applyEnv(cfg: TeamServerConfig, rawGitlab?: unknown): TeamServerConfig {
@@ -134,6 +147,10 @@ function applyEnv(cfg: TeamServerConfig, rawGitlab?: unknown): TeamServerConfig 
   if (org !== undefined && org !== '') cfg.org_name = org
   const publicUrl = process.env.CODEBURN_TEAM_PUBLIC_URL
   if (publicUrl !== undefined && publicUrl.trim() !== '') cfg.public_url = normalizePublicUrl(publicUrl)
+  const trustProxy = envBool('CODEBURN_TEAM_TRUST_PROXY')
+  if (trustProxy !== undefined) cfg.trust_proxy = trustProxy
+  const perDay = process.env.CODEBURN_TEAM_INGEST_SPANS_PER_DAY?.trim()
+  if (perDay && Number.isFinite(Number(perDay)) && Number(perDay) >= 0) cfg.ingest_spans_per_day = Math.floor(Number(perDay))
   const gitlab = gitlabConfig(rawGitlab)
   if (gitlab) cfg.gitlab = gitlab
   return cfg
@@ -161,6 +178,10 @@ export function loadConfig(dataDir: string): TeamServerConfig {
   if (typeof raw.org_name === 'string') cfg.org_name = raw.org_name
   if (typeof raw.database_url === 'string' && raw.database_url) cfg.database_url = raw.database_url
   if (typeof raw.public_url === 'string' && raw.public_url.trim()) cfg.public_url = normalizePublicUrl(raw.public_url)
+  if (typeof raw.trust_proxy === 'boolean') cfg.trust_proxy = raw.trust_proxy
+  if (typeof raw.ingest_spans_per_day === 'number' && Number.isFinite(raw.ingest_spans_per_day) && raw.ingest_spans_per_day >= 0) {
+    cfg.ingest_spans_per_day = Math.floor(raw.ingest_spans_per_day)
+  }
   return applyEnv(cfg, raw.gitlab)
 }
 

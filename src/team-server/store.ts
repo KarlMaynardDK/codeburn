@@ -632,9 +632,14 @@ export class Store {
     }))
   }
 
-  /** Revokes a person (and implicitly all their devices) or a single device. */
-  async revoke(id: string): Promise<'person' | 'device' | 'fleet' | null> {
+  /** Revokes a person (and implicitly all their devices), a fleet, a single device, or a viewer key and its sessions. */
+  async revoke(id: string): Promise<'person' | 'device' | 'fleet' | 'viewer' | null> {
     const now = nowIso()
+    const v = await this.all('UPDATE viewers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id', [now, id])
+    if (v.length > 0) {
+      await this.all('DELETE FROM viewer_sessions WHERE viewer_id = ?', [id])
+      return 'viewer'
+    }
     const f = await this.all('UPDATE fleets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id', [now, id])
     if (f.length > 0) {
       await this.all('DELETE FROM enrollments WHERE fleet_id = ? AND used_at IS NULL', [id])
@@ -845,6 +850,11 @@ export class Store {
     const id = newId('v_')
     await this.all('INSERT INTO viewers (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)', [id, name, sha256hex(key), nowIso()])
     return { id, key }
+  }
+
+  async listViewers(): Promise<Array<{ id: string; name: string; created_at: string; revoked_at: string | null }>> {
+    const rows = await this.all('SELECT id, name, created_at, revoked_at FROM viewers ORDER BY created_at, id')
+    return rows.map(r => ({ id: r.id as string, name: r.name as string, created_at: r.created_at as string, revoked_at: (r.revoked_at as string | null) ?? null }))
   }
 
   async loginViewer(key: string): Promise<{ token: string; name: string } | null> {

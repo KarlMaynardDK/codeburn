@@ -6,6 +6,33 @@ export const MAX_FUTURE_MS = 86_400_000
 /** Names kept per list attribute (ai.mcp_tools, ai.skills, ai.subagent_types, git.pr_links). */
 export const MAX_NAMES = 64
 
+/**
+ * Upper bounds for one span's numbers. They sit far above anything a real call produces, and exist so one device
+ * can't store values whose team-wide sums stop being representable (which fails every shared report) or turn
+ * totals into Infinity. A span over a bound is rejected whole rather than clamped: a clamped value would be a made-up
+ * one.
+ */
+export const MAX_SPAN_COUNT = 1e10
+export const MAX_SPAN_USD = 1e6
+/** ai.nano_aiu counts nano-units, so one credit is already 1e9. */
+export const MAX_SPAN_NANO_AIU = 1e13
+
+const COUNT_ATTRS = [
+  'ai.input_tokens', 'ai.output_tokens', 'ai.cache_read_tokens', 'ai.cache_write_tokens', 'ai.reasoning_tokens',
+  'ai.web_search_requests', 'ai.cache_write_1h_tokens', 'ai.lines_added', 'ai.lines_removed', 'ai.tool_errors',
+  'ai.active_duration_ms', 'ai.tool_wait_ms', 'ai.turn_retries', 'ai.model_switch_tokens', 'ai.call_count',
+  'ai.session_duration_ms',
+]
+const USD_ATTRS = ['ai.cost_usd', 'ai.savings_usd']
+
+const over = (v: unknown, max: number): boolean => typeof v === 'number' && v > max
+
+function outOfRange(a: Map<string, unknown>): boolean {
+  return COUNT_ATTRS.some(k => over(a.get(k), MAX_SPAN_COUNT))
+    || USD_ATTRS.some(k => over(a.get(k), MAX_SPAN_USD))
+    || over(a.get('ai.nano_aiu'), MAX_SPAN_NANO_AIU)
+}
+
 /** Span names of the git attribution spans `codeburn sync push --attribution` sends (src/sync/otlp.ts). */
 const SESSION_ATTRIBUTION_SPAN = 'codeburn.session.attribution'
 const COMMIT_ATTRIBUTION_SPAN = 'codeburn.commit'
@@ -98,6 +125,7 @@ export function parseOtlp(payload: unknown, acceptSessionDetail: boolean, now = 
         }
         if (ms < minTs) { out.rejected++; firstError ??= `span older than ${MAX_SPAN_AGE_DAYS} days`; continue }
         if (ms > maxTs) { out.rejected++; firstError ??= 'span timestamp in the future'; continue }
+        if (outOfRange(a)) { out.rejected++; firstError ??= 'span value out of range'; continue }
         if (detail === 'sessions' && acceptSessionDetail) out.hasSessionLevel = true
         const weight = a.get('ai.request_weight')
         out.spans.push({
@@ -174,7 +202,7 @@ function parseWorkSession(span: RawSpan, a: Map<string, unknown>, out: ParsedBat
     project: str(a.get('ai.project'), 128, 'unknown'),
     started: new Date(base.ms).toISOString(),
     ended: new Date(Number.isFinite(end) && end >= base.ms ? end : base.ms).toISOString(),
-    commit_count: int(a.get('git.commit_count')),
+    commit_count: Math.min(int(a.get('git.commit_count')), 1_000_000),
     pr_links: names(a.get('git.pr_links'), 512).filter(u => /^https:\/\//.test(u)),
   })
   return true

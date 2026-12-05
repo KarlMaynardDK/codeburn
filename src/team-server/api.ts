@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { TeamServerConfig } from './config.js'
 import { cleanProjectNames, type Person, type Store, type Viewer } from './store.js'
-import { FailureLimiter, SESSION_COOKIE, clearedSessionCookie, isSameOriginRequest, readCookie, sessionCookie } from './auth.js'
+import { FailureLimiter, SESSION_COOKIE, clearedSessionCookie, clientAddress, isSameOriginRequest, readCookie, sessionCookie } from './auth.js'
 import { installerLines, setupCommand } from './client-package.js'
 import { registrationEnabled } from './gitlab.js'
 import { postSetupSteps } from './help.js'
@@ -243,7 +243,7 @@ export async function handleApi(ctx: ApiContext, req: IncomingMessage, res: Serv
 
   if (path === '/api/team/login') {
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' })
-    const ip = req.socket.remoteAddress ?? 'unknown'
+    const ip = clientAddress(req, ctx.config.trust_proxy)
     if (ctx.limiter.blocked(ip)) return sendJson(res, 429, { error: 'too_many_attempts' })
     const raw = await readBody(req, 4096)
     let key: unknown

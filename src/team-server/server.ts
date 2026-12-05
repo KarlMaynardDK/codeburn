@@ -4,7 +4,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { handleApi, readBody, sendJson } from './api.js'
-import { FailureLimiter, OAUTH_COOKIE, bearer, clearedOauthCookie, clientVersion, oauthCookie, readCookie, sessionCookie } from './auth.js'
+import { FailureLimiter, OAUTH_COOKIE, SpanBudget, bearer, clientAddress, clearedOauthCookie, clientVersion, oauthCookie, readCookie, sessionCookie } from './auth.js'
 import { installPs1Script, installShScript, originFromRequest, type ClientPackage } from './client-package.js'
 import { assertServeConfig, type TeamServerConfig } from './config.js'
 import { checkState, completeLogin, decideAccess, registrationEnabled, startLogin } from './gitlab.js'
@@ -15,6 +15,10 @@ import type { Store } from './store.js'
 
 export const MAX_BODY_BYTES = 10 * 1024 * 1024
 export const MAX_BATCH_SIZE = 1000
+/** Days of ingest_spans_per_day a device can send in one go: the history a first sync carries. */
+export const INGEST_BURST_DAYS = 180
+/** A fleet device reports for many members (agents), so its allowance is this many people's. */
+export const FLEET_BUDGET_SCALE = 20
 
 export interface TeamServerOptions {
   store: Store
@@ -121,6 +125,9 @@ export function createTeamServer(opts: TeamServerOptions): Server {
   const limiter = new FailureLimiter()
   const enrollLimiter = new FailureLimiter(20, 60_000)
   const tokenLimiter = new FailureLimiter(10, 3600_000)
+  const spanBudget = new SpanBudget(config.ingest_spans_per_day, INGEST_BURST_DAYS)
+  const rateLimited = (res: ServerResponse, waitMs: number) =>
+    sendJson(res, 429, { error: 'rate_limited' }, { 'retry-after': String(Math.max(1, Math.ceil(waitMs / 1000))) })
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -169,7 +176,7 @@ export function createTeamServer(opts: TeamServerOptions): Server {
 
     if (path === '/v1/enroll') {
       if (method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' })
-      const ip = req.socket.remoteAddress ?? 'unknown'
+      const ip = clientAddress(req, config.trust_proxy)
       if (enrollLimiter.blocked(ip)) return sendJson(res, 429, { error: 'too_many_attempts' })
       const body = await readJson(req, res)
       if (!body) return
@@ -227,10 +234,17 @@ export function createTeamServer(opts: TeamServerOptions): Server {
         return sendJson(res, 200, { ok: true })
       }
 
+      // Checked once before the body is read, so a device that is out of allowance costs nothing more, and again
+      // with the real span count once it is known.
+      const scale = identity.fleetId ? FLEET_BUDGET_SCALE : 1
+      const empty = spanBudget.waitMs(identity.deviceId, 1, scale)
+      if (empty > 0) return rateLimited(res, empty)
       const body = await readJson(req, res)
       if (!body) return
       const count = countSpans(body)
       if (count > MAX_BATCH_SIZE) return sendJson(res, 413, { error: 'batch_too_large', max_batch_size: MAX_BATCH_SIZE })
+      const wait = spanBudget.take(identity.deviceId, count, scale)
+      if (wait > 0) return rateLimited(res, wait)
       const r = await ingestOtlp(store, config, identity, body)
       return sendJson(res, 200, {
         partialSuccess: r.rejected > 0 ? { rejectedSpans: r.rejected, errorMessage: r.errorMessage ?? 'some spans rejected' } : {},
@@ -254,7 +268,7 @@ export function createTeamServer(opts: TeamServerOptions): Server {
         const start = startLogin(gitlab, publicUrl)
         return redirect(start.location, [oauthCookie(start.cookie, secure)])
       }
-      const ip = req.socket.remoteAddress ?? 'unknown'
+      const ip = clientAddress(req, config.trust_proxy)
       const cleared = clearedOauthCookie(secure)
       if (limiter.blocked(ip)) return redirect('/?login_error=failed', [cleared])
       const verifier = checkState(readCookie(req, OAUTH_COOKIE), url.searchParams.get('state'))

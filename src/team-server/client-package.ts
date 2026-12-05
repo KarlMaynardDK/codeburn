@@ -94,7 +94,25 @@ export function teamLabel(orgName: string | undefined, origin: string): string {
 /** What an already-connected machine runs after agreeing on an update: accept, then re-send all history. */
 export const REFRESH_COMMANDS = ['codeburn sync auto enable --accept', 'codeburn sync reset --confirm', 'codeburn sync push --since all'] as const
 
-/** `origin` must already be validated (scheme://safe-host[:port]); nothing else is interpolated. */
+/**
+ * Downloads the package to a file and checks it against the sha256 written into the script, for install.sh. Run with
+ * node (which the installer requires anyway) so it needs neither curl nor a sha256 tool. It sits inside single quotes
+ * in the script, so it must not contain one.
+ */
+export const FETCH_AND_VERIFY_JS = 'const [u,f,h]=process.argv.slice(1);fetch(u).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()})'
+  + '.then(b=>{const d=Buffer.from(b);const g=require("crypto").createHash("sha256").update(d).digest("hex");'
+  + 'if(g!==h){console.error("codeburn install: the downloaded package does not match its checksum (expected "+h+", got "+g+"). Nothing was installed.");process.exit(2)}'
+  + 'require("fs").writeFileSync(f,d)})'
+  + '.catch(e=>{console.error("codeburn install: could not download the package: "+e.message);process.exit(1)})'
+
+/**
+ * `origin` must already be validated (scheme://safe-host[:port]); nothing else is interpolated.
+ *
+ * Both installers download the package to a temporary file, compare its sha256 with the one written into the script,
+ * and only then hand the file to npm. That catches a package that was truncated, cached stale or swapped on the way
+ * (the script and the package are separate downloads). It cannot help when the script itself is tampered with, which
+ * is what serving over https is for.
+ */
 export function installShScript(origin: string, pkg: ClientPackage, installMode: InstallMode = 'manual', orgName = ''): string {
   const pkgUrl = `${origin}${pkg.path}`
   return `#!/bin/sh
@@ -105,6 +123,7 @@ set -eu
 BASE_URL='${origin}'
 PKG_URL='${pkgUrl}'
 PKG_VERSION='${pkg.version}'
+PKG_SHA256='${pkg.sha256}'
 TEAM_LABEL='${teamLabel(orgName, origin)}'
 
 die() { printf 'codeburn install: %s\\n' "$1" >&2; exit 1; }
@@ -157,7 +176,12 @@ main() {
   fi
 
   printf 'Installing CodeBurn %s from %s\\n' "$PKG_VERSION" "$BASE_URL"
-  npm install -g "$PKG_URL"
+  # Download to a file and check it against PKG_SHA256 before npm sees it.
+  PKG_DIR="$(mktemp -d)" || die 'could not create a temporary directory.'
+  trap 'rm -rf "$PKG_DIR"' EXIT
+  PKG_FILE="$PKG_DIR/codeburn-team-$PKG_VERSION.tgz"
+  node -e '${FETCH_AND_VERIFY_JS}' "$PKG_URL" "$PKG_FILE" "$PKG_SHA256" || exit 1
+  npm install -g "$PKG_FILE"
 
   CB=codeburn
   if ! command -v codeburn >/dev/null 2>&1; then
@@ -208,6 +232,7 @@ $ErrorActionPreference = 'Stop'
 $BaseUrl = '${origin}'
 $PkgUrl = '${pkgUrl}'
 $PkgVersion = '${pkg.version}'
+$PkgSha256 = '${pkg.sha256}'
 $TeamLabel = '${teamLabel(orgName, origin)}'
 
 function Fail([string]$Message) { throw "codeburn install: $Message" }
@@ -229,8 +254,21 @@ if ($HasPublic) {
 }
 
 Write-Host "Installing CodeBurn $PkgVersion from $BaseUrl"
-& npm install -g $PkgUrl
-if ($LASTEXITCODE -ne 0) { Fail 'npm install failed.' }
+# Download to a file and check it against $PkgSha256 before npm sees it.
+$PkgDir = Join-Path ([IO.Path]::GetTempPath()) ('codeburn-install-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $PkgDir | Out-Null
+try {
+  $PkgFile = Join-Path $PkgDir "codeburn-team-$PkgVersion.tgz"
+  $OldProgress = $ProgressPreference
+  $ProgressPreference = 'SilentlyContinue'
+  try { Invoke-WebRequest -Uri $PkgUrl -OutFile $PkgFile -UseBasicParsing } catch { Fail "could not download the package: $($_.Exception.Message)" } finally { $ProgressPreference = $OldProgress }
+  $PkgActual = (Get-FileHash -LiteralPath $PkgFile -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($PkgActual -ne $PkgSha256) { Fail "the downloaded package does not match its checksum (expected $PkgSha256, got $PkgActual). Nothing was installed." }
+  & npm install -g $PkgFile
+  if ($LASTEXITCODE -ne 0) { Fail 'npm install failed.' }
+} finally {
+  Remove-Item -LiteralPath $PkgDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $Cb = 'codeburn'
 if (-not (Get-Command codeburn -ErrorAction SilentlyContinue)) {

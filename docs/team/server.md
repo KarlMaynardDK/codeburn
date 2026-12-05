@@ -28,14 +28,14 @@ collector and `/api/team/*` still work.
 | --- | --- |
 | `codeburn team serve [--port 8787] [--host 127.0.0.1] [--data-dir] [--database-url] [--tls-cert --tls-key]` | Run the server. |
 | `codeburn team admin add-person --name N [--email E] [--team T] [--url U]` | Create a person, print a 7-day single-use enrollment token. |
-| `codeburn team admin list` | People, their devices, last-seen time and any team-admin teams. |
+| `codeburn team admin list` | Viewer keys, then people, their devices, last-seen time and any team-admin teams. |
 | `codeburn team admin grant-team-admin <person-id> --team T [--team T2]` | Let a person see and manage those teams. |
 | `codeburn team admin revoke-team-admin <person-id> [--team T]` | Remove those teams, or the whole role without `--team`. |
-| `codeburn team admin revoke <person-id\|device-id>` | Revoke a person (all devices) or one device. Its credential gets 401 immediately. |
+| `codeburn team admin revoke <id>` | Revoke a person (all devices), a fleet, one device, or a viewer key, by the id `list` shows. Its credential gets 401 immediately; for a viewer key, so does every session opened with it. |
 | `codeburn team admin merge-person <from-id> <to-id>` | Move all usage, sessions, git attribution and devices from one person to another, then revoke the first. Use it when someone ends up with two accounts. |
 | `codeburn team admin delete-person <id> [--force]` | Permanently delete a person and their devices. Refuses while they still own usage (merge first) unless `--force`. Frees their email for registration. |
 | `codeburn team admin rotate-enrollment <person-id> [--url U]` | Invalidate unused tokens, print a new one (also how an extra device is enrolled). |
-| `codeburn team admin add-viewer --name N` | Create a viewer login key. |
+| `codeburn team admin add-viewer --name N` | Create a viewer login key. A viewer key sees everything, so give each holder their own and `revoke` it when they no longer need it or it may have leaked. |
 
 All `admin` commands take `--data-dir` and `--database-url` and write straight to the database, so run them on the
 server host (or any host that can reach the database). The data dir defaults to `~/.codeburn-team`, or
@@ -95,6 +95,18 @@ Every key below can also be set by an environment variable (listed in the table 
   `/install.sh`, `/install.ps1` and the help page. Give scheme and host, with an optional port and no path
   (`https://codeburn.example.com`). When unset, the address is taken from the request's `Host` and
   `X-Forwarded-Proto` headers, which is fine for direct access but should be set behind a proxy.
+- `trust_proxy` (`CODEBURN_TEAM_TRUST_PROXY`): set to `true` when the server is reachable only through a reverse proxy
+  that sets `X-Forwarded-For`. Failed sign-ins and enrollments are then counted per client address (the last
+  `X-Forwarded-For` entry, the one the proxy appended). Without it they are counted per connection, and behind a proxy
+  every connection is the proxy's, so one caller's failures pause sign-in for everybody. Default `false`. Leave it off
+  when clients connect directly, because they could then forge the header.
+- `ingest_spans_per_day` (`CODEBURN_TEAM_INGEST_SPANS_PER_DAY`): how many calls one device may send per day, averaged.
+  Default 5000. A device can use up to 180 days of this at once, so its first sync, or a `codeburn sync push --since
+  all` that re-sends its history, goes through in one go (900,000 calls at the default); after that it earns one day's
+  worth per day. A device that runs out gets `429` with `Retry-After`, and its client carries on from where it stopped
+  on a later push, so nothing is lost. Raise it for unusually heavy users; `0` turns the limit off. A fleet device gets
+  20 times the allowance. Restarting the server refills every device's allowance, which is the way to let a whole team
+  re-send its history after a client upgrade.
 
 The server can also distribute the exact CLI build it ships with; see [Installing the client from your server](install.md).
 `CODEBURN_TEAM_CLIENT_PACKAGE` (or `--client-package <path>`) points at the `npm pack` tarball; the Docker image sets it. The image stamps the package version as `<base>-team.<stamp>` (`TEAM_BUILD` build arg, default the
@@ -118,6 +130,8 @@ is ignored, and the file's value is used.
 | `CODEBURN_TEAM_DATABASE_URL` | `database_url` | unset (SQLite) | `postgres://user:pw@host:5432/db`. `--database-url` overrides it. See [Storage](#storage-sqlite-or-postgresql). |
 | `CODEBURN_TEAM_ORG_NAME` | `org_name` | empty | Organisation name shown in the viewer, the discovery document and the installer's consent question. Empty makes the question use the server's host. |
 | `CODEBURN_TEAM_PUBLIC_URL` | `public_url` | taken from request headers | `http(s)://host[:port]`, no path. The address written into `/install.sh`, `/install.ps1` and `/help`. `--public-url` overrides it. |
+| `CODEBURN_TEAM_TRUST_PROXY` | `trust_proxy` | `false` | Boolean. `true` counts failed sign-ins and enrollments per `X-Forwarded-For` client instead of per connection. Only for a server reachable solely through a proxy that sets the header. |
+| `CODEBURN_TEAM_INGEST_SPANS_PER_DAY` | `ingest_spans_per_day` | `5000` | Whole number, 0 or more. Calls one device may send per day on average; it can send 180 days' worth at once. `0` turns the limit off. |
 | `CODEBURN_TEAM_CLIENT_PACKAGE` | (flag `--client-package`) | unset | Path to the `npm pack` tarball of the CLI to serve at `/install/*`. Without it the install endpoints return 404. The Docker image sets it. |
 | `CODEBURN_TEAM_INSTALL_MODE` | `install_mode` | `manual` | `manual`: the installer sets up the CLI and enrollment, and each person chooses what to send. `all`: the installer also sends everything the server accepts, turns on automatic sync and pushes existing history, without asking. See [install_mode](#configuration-team-serverjson). |
 | `CODEBURN_TEAM_ACCEPT_SESSION_DETAIL` | `accept_session_detail` | `false` | Boolean. `true` stores per-session rows and git attribution. `false` drops session detail on ingest. |
@@ -135,7 +149,9 @@ is ignored, and the file's value is used.
 The `--port`, `--host`, `--tls-cert` and `--tls-key` options have no environment variables.
 
 Identity always comes from the device credential, never from the payload. Credentials, enrollment tokens and viewer
-keys are stored only as SHA-256 hashes. Spans older than 183 days (or more than a day in the future) are rejected.
+keys are stored only as SHA-256 hashes. Spans older than 183 days (or more than a day in the future) are rejected,
+as are spans whose token counts, costs or durations are far beyond anything a real call produces. Each device has an
+allowance of spans it may send (`ingest_spans_per_day` above).
 The discovery document advertises the age limit as `max_span_age_days`, and `codeburn sync push` skips older calls
 instead of sending them (it reports how many), so a `--since all` push doesn't resend old calls on every push.
 
@@ -480,7 +496,8 @@ The server logs the reason for every failed GitLab sign-in to stderr. The browse
   `<public_url>/auth/gitlab/callback`.
 - **No GitLab button:** both `client_id` and `client_secret` must be set; check the startup log line.
 - **Too many failures:** after 10 failed sign-ins (GitLab or viewer key) in a minute, an IP address is paused for
-  the rest of that minute.
+  the rest of that minute. If this hits people who made no mistakes, the server is behind a proxy without
+  `trust_proxy`, and everyone is sharing the proxy's address; see [TLS and reverse proxy](#tls-and-reverse-proxy).
 
 ## Storage: SQLite or PostgreSQL
 
@@ -529,11 +546,18 @@ server {
     proxy_pass http://127.0.0.1:8787;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   }
 }
 ```
 
 The session cookie gets the `Secure` attribute when the server terminates TLS or the proxy sends `X-Forwarded-Proto: https` (Caddy does; the nginx example above does).
+
+Behind either proxy, set `trust_proxy` (`CODEBURN_TEAM_TRUST_PROXY=true`). The server pauses sign-in and enrollment for
+an address after repeated failures, and without this setting every request appears to come from the proxy, so anyone
+sending bad keys would pause them for all users. Caddy sets `X-Forwarded-For` by itself; the nginx example sets it
+explicitly. Also set `public_url`, and make sure the proxy only answers for your hostname: the default nginx server
+block should not forward to the team server.
 
 ## Docker
 
