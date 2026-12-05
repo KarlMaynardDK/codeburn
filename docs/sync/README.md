@@ -214,6 +214,11 @@ codeburn sync auto status            # schedule, recent runs, and whether your a
 codeburn sync auto disable
 ```
 
+The schedule is a LaunchAgent on macOS, a systemd user timer on Linux, and a Task Scheduler task (`codeburn-sync`)
+on Windows. On Windows it runs on battery, catches up after sleep or shutdown (and shortly after you sign in), and
+runs without opening a window. A task created by an older version is replaced with these settings by its next
+run on this version; `codeburn sync auto enable --accept` replaces it right away.
+
 Your acceptance is a fingerprint of what will be sent and where. A scheduled run pushes only while that still
 matches. A change that would send **more** pauses automatic sync until you run `codeburn sync auto enable --accept`
 again. That includes a new destination, a higher detail level, findings sharing turned on, work matching, or new

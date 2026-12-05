@@ -370,3 +370,27 @@ On the legacy wire with findings off, the fingerprint input has no `detailLevel`
 fields out, so it hashes exactly as acceptances stored before these fields existed and those keep matching. The
 outbound field list is what the config actually sends (`coreSyncAttributeKeys` in `otlp.ts`), so it leaves out
 `ai.category` and `codeburn.detail_level` on the legacy wire.
+
+## Schedule
+
+`schedule-installer.ts` installs the job that runs `codeburn sync auto run`. The builders (`buildWindowsTaskXml`,
+`buildLaunchAgentPlist`, `buildSystemdService`/`buildSystemdTimer`) are pure; `installSchedule` only writes files and
+runs the platform tool.
+
+- **macOS:** LaunchAgent `com.codeburn.sync-auto` (`StartInterval`). Status counts it as installed only when
+  `launchctl list com.codeburn.sync-auto` finds it loaded, not just when the plist exists.
+- **Linux:** systemd user timer `codeburn-sync.timer` with `Persistent=true`, or a crontab hint without a user bus.
+- **Windows:** task `codeburn-sync`, registered with `schtasks /Create /TN codeburn-sync /XML <file> /F` from a
+  temporary UTF-16 LE file with a byte order mark (`schtasks` rejects UTF-8 files that declare UTF-8). The task runs on
+  battery and keeps running when unplugged, catches up after sleep (`StartWhenAvailable`), also runs 5 minutes after
+  the user signs in, runs one instance at a time and is stopped after an hour. Daily runs at 12:MM local time, where
+  MM comes from a hash of host and user so a team's machines don't all push in the same minute. Hourly repeats from
+  00:MM. It runs as the signed-in user (`InteractiveToken`, least privilege), so the Credential Manager entry is
+  reachable. node runs under `conhost.exe --headless` so no console window opens. That launcher waits for node, but
+  always exits 0, so Task Scheduler's *Last Result* only shows launch failures; check `sync auto status` receipts
+  for push results.
+- Tasks created before this (`schtasks /SC DAILY|HOURLY`) only ran on AC power, skipped runs missed while asleep, and
+  opened a console window. `sync auto run` replaces one on its next run (`/F`; re-registering does not stop the
+  running instance), and so does `sync auto enable`. `scheduleNeedsUpgrade(deps, scriptPath)` detects one: the
+  current task's description carries the `codeburn-schedule-v2` marker, and with `scriptPath` the old task must also
+  run that script, so a second checkout or a test run never repoints the real task at itself.

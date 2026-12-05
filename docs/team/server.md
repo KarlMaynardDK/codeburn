@@ -186,6 +186,12 @@ when there is no keychain.
   [GitLab sign-in](#gitlab-sign-in) is for the report viewer only; the sync client doesn't use it.
 - `codeburn sync status` shows which kind of setup a device has: `Auth: enrollment (team server: ...)` or an `Issuer:`
   line for OIDC.
+- **The schedule** is a LaunchAgent on macOS, a systemd user timer on Linux and a Task Scheduler task
+  (`codeburn-sync`) on Windows. The Windows task runs on battery, catches up after sleep or shutdown and 5 minutes
+  after sign-in, runs without a console window, and is stopped if a run hangs for an hour. Daily pushes happen around
+  midday local time, spread across the hour per machine. A Windows device that turned on automatic sync with an older
+  client has the old task, which only runs on AC power and skips runs missed while asleep; the first time it runs on
+  a client with this change it replaces itself. `codeburn sync auto status` shows the next and last run.
 
 ### Automatic sync acceptance
 

@@ -41,7 +41,7 @@ import {
   buildReceipt,
 } from './consent.js'
 import { autoUpdateBeforeSync, runSelf } from './auto-update.js'
-import { installSchedule, removeSchedule, getScheduleStatus } from './schedule-installer.js'
+import { installSchedule, removeSchedule, getScheduleStatus, scheduleNeedsUpgrade } from './schedule-installer.js'
 import { readFleetConfig, writeFleetConfig, setupFleet, pushFleet, logoutFleet, fleetCredentialStore, isFleetSource, FleetError, type FleetSource } from './fleet.js'
 
 type Config = NonNullable<Awaited<ReturnType<typeof readSyncConfig>>>
@@ -75,7 +75,7 @@ function outboundKeysFor(config: Config, pluginKeys: ReadonlyMap<string, unknown
 }
 
 function manualScheduleHint(): string {
-  if (process.platform === 'win32') return 'schtasks /Query /TN codeburn-sync (create it with schtasks /Create, running `codeburn sync auto run`)'
+  if (process.platform === 'win32') return 'schtasks /Query /TN codeburn-sync (re-run `codeburn sync auto enable --accept` to recreate it)'
   if (process.platform === 'darwin') return 'launchctl load ~/Library/LaunchAgents/com.codeburn.sync-auto.plist'
   return 'systemctl --user enable --now codeburn-sync.timer (or add `codeburn sync auto run` to your crontab)'
 }
@@ -1328,6 +1328,17 @@ export function registerSyncCommands(program: Command): void {
       }
 
       const accepted = config.auto.accepted
+
+      // Tasks created before the XML definition skip runs on battery and never catch up a missed start. Replace
+      // them here so existing devices fix themselves; re-registering does not stop this running instance.
+      try {
+        if (process.argv[1] && await scheduleNeedsUpgrade(undefined, process.argv[1])) {
+          await installSchedule(accepted.cadence, process.execPath, process.argv[1]!)
+          appendReceipt({ at, result: 'schedule-upgraded' })
+        }
+      } catch (err) {
+        appendReceipt({ at, result: 'schedule-upgrade-failed', reason: err instanceof Error ? err.message : String(err) })
+      }
 
       try {
         // Refresh server capabilities first: the fingerprint must describe what
