@@ -4,12 +4,16 @@
 # Builds Dockerfile.team with Kaniko (no privileged runner or docker-in-docker)
 # and pushes it to this project's container registry:
 #   $CI_REGISTRY_IMAGE:<base>-team.<stamp>   every build, e.g. 0.9.27-team.202612031415
-#   $CI_REGISTRY_IMAGE:<short-sha>           every build
 #   $CI_REGISTRY_IMAGE:latest                default branch
 #   $CI_REGISTRY_IMAGE:<tag>                 git tags
 #
 # <base>-team.<stamp> is the same version the image stamps into the CLI package
-# it serves to team members (TEAM_BUILD build arg, see Dockerfile.team).
+# it serves to team members (TEAM_BUILD build arg, see Dockerfile.team). There is
+# deliberately no commit-sha tag: one image, one version, so the update check
+# never sees a tag that is not a version.
+#
+# $CI_REGISTRY_IMAGE/cache holds Kaniko's layer cache (--cache-repo), not a
+# runnable image. It only speeds up rebuilds and is safe to prune.
 
 stages: [package]
 
@@ -45,5 +49,4 @@ build_docker:
         --cache=true \
         --cache-repo "${CI_REGISTRY_IMAGE}/cache" \
         --destination "${CI_REGISTRY_IMAGE}:${BUILD_VERSION}" \
-        --destination "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" \
         $EXTRA_DEST
