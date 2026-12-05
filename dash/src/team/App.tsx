@@ -25,7 +25,7 @@ const PAGES: Array<{ key: Page; label: string }> = [
   { key: 'outcomes', label: 'Outcomes' },
   { key: 'people', label: 'People' },
   { key: 'models', label: 'Models & tools' },
-  { key: 'tools', label: 'MCP & skills' },
+  { key: 'tools', label: 'Skills & MCP' },
   { key: 'projects', label: 'Projects' },
   { key: 'work', label: 'Repos & PRs' },
   { key: 'sessions', label: 'Sessions' },

@@ -7,11 +7,12 @@ export function cn(...inputs: ClassValue[]): string {
 
 export function usd(n: number | undefined | null): string {
   const v = n == null || !isFinite(n) ? 0 : n
-  const sign = v < 0 ? '-' : ''
-  const a = Math.abs(v)
-  const s = a >= 1 || a === 0 ? a.toFixed(2) : a >= 0.01 ? a.toFixed(3) : a.toFixed(2)
+  // Nearest cent. A zero result drops the sign so -$0.004 does not render as "-$0.00".
+  const cents = Math.round((Math.abs(v) + Number.EPSILON) * 100)
+  const sign = v < 0 && cents !== 0 ? '-' : ''
+  const s = (cents / 100).toFixed(2)
   const [int, dec] = s.split('.')
-  return sign + '$' + int!.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (dec ? '.' + dec : '')
+  return sign + '$' + int!.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + dec
 }
 
 export function fmtTokens(n: number | undefined | null): string {
@@ -64,15 +65,37 @@ const MODEL_LABELS: Record<string, string> = {
   'composer-2.5': 'Composer 2.5',
 }
 
+// Anthropic ids are `claude-<family>-<major>[-<minor>]`. Joining the version
+// here keeps `claude-sonnet-5-5` as "Sonnet 5.5" instead of "Claude Sonnet 5 5".
+const CLAUDE_FAMILY: Record<string, string> = {
+  opus: 'Opus',
+  sonnet: 'Sonnet',
+  haiku: 'Haiku',
+  fable: 'Fable',
+  mythos: 'Mythos',
+}
+
+function claudeShortName(id: string): string | undefined {
+  const m = id.match(/^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d+))?/)
+  if (!m?.[1] || !m[2]) return undefined
+  const family = CLAUDE_FAMILY[m[1]]
+  if (!family) return undefined
+  return `${family} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+}
+
 // Prettify a model id for chart legends. Display-name fields (current.topModels)
 // already arrive clean; history rows carry raw ids, so we map the common ones
 // and lightly clean the rest.
 export function label(key: string): string {
   if (MODEL_LABELS[key]) return MODEL_LABELS[key]
   if (key === 'Other' || key === 'unknown') return key
+  const claude = claudeShortName(key)
+  if (claude) return claude
   return key
     .replace(/^gpt-/i, 'GPT-')
     .replace(/-(\d{8,})$/, '')
+    // A 1–2 digit minor (`5-5`, `4-7`) is one version, not two numbers.
+    .replace(/(?<!\d)-(\d+)-(\d{1,2})(?=$|-)/g, '-$1.$2')
     .replace(/-/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase())
 }

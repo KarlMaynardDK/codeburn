@@ -86,10 +86,7 @@ function fmtTimelineUsd(value: number | string): string {
   const sign = number < 0 ? '-' : ''
   const amount = Math.abs(number)
   if (amount >= 100) return compactUsd(number)
-  if (amount >= 10) return `${sign}$${amount.toFixed(0)}`
-  if (amount >= 1) return `${sign}$${amount.toFixed(1)}`
-  if (amount >= 0.01) return `${sign}$${amount.toFixed(2)}`
-  if (amount > 0) return `${sign}$${amount.toFixed(3)}`
+  if (amount > 0) return `${sign}$${amount.toFixed(2)}`
   return '$0'
 }
 

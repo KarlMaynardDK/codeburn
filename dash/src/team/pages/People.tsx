@@ -160,10 +160,10 @@ function Detail({ d }: { d: Awaited<ReturnType<typeof getPerson>> }) {
         <DailyChart daily={d.daily} unit="cost" />
       </Panel>
       <div className="grid gap-4 lg:grid-cols-2">
-        <Split title="By tool" items={d.by_provider} />
+        <Split title="By category" items={d.by_category} />
         <Split title="By model" items={d.by_model} useLabel />
         <Split title="By project" items={d.by_project} />
-        <Split title="By category" items={d.by_category} />
+        <Split title="By tool" items={d.by_provider} />
       </div>
     </>
   )

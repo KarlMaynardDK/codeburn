@@ -13,7 +13,7 @@ export function DataTable({ columns, rows }: { columns: Column[]; rows: Array<Re
             <th
               key={c.key}
               className={cn(
-                'pb-2 text-[11px] font-medium uppercase tracking-wider text-tertiary-foreground',
+                'px-3 pb-2 text-[11px] font-medium uppercase tracking-wider text-tertiary-foreground first:pl-0 last:pr-0',
                 c.num ? 'text-right' : 'text-left',
               )}
             >
@@ -26,7 +26,7 @@ export function DataTable({ columns, rows }: { columns: Column[]; rows: Array<Re
         {rows.map((r, i) => (
           <tr key={i} className="border-t border-border">
             {columns.map((c) => (
-              <td key={c.key} className={cn('py-2 tabular-nums', c.num ? 'text-right' : 'text-left')}>
+              <td key={c.key} className={cn('px-3 py-2 tabular-nums first:pl-0 last:pr-0', c.num ? 'text-right' : 'text-left')}>
                 {r[c.key]}
               </td>
             ))}
