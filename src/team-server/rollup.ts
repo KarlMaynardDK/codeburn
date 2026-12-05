@@ -141,7 +141,7 @@ export function cacheReadRatio(r: { input: number; cache_read: number }): number
 
 export async function people(store: Store, f: Filters) {
   const w = where(f)
-  const [roster, agg, models, perDay, seen, fleetSeen] = await Promise.all([
+  const [roster, agg, models, perDay, seen, fleetSeen, paused] = await Promise.all([
     store.all('SELECT id, name, email, team, fleet_id FROM people ORDER BY name, id'),
     store.all(`SELECT du.person_id AS id, ${SUMS}, ${EXTRA_SUMS} ${FROM} WHERE ${w.sql} GROUP BY du.person_id`, w.params),
     store.all(`SELECT du.person_id AS id, du.model AS model, SUM(du.cost_usd) AS cost ${FROM} WHERE ${w.sql} GROUP BY du.person_id, du.model`, w.params),
@@ -149,6 +149,7 @@ export async function people(store: Store, f: Filters) {
     store.all(`SELECT person_id AS id, MAX(last_seen) AS last_seen, MAX(CASE WHEN revoked_at IS NULL THEN coverage_through END) AS data_through FROM devices WHERE fleet_id IS NULL GROUP BY person_id`),
     // An agent has no device of its own: it was last seen when its fleet's device last reported.
     store.all(`SELECT fleet_id AS id, MAX(last_seen) AS last_seen, MAX(CASE WHEN revoked_at IS NULL THEN coverage_through END) AS data_through FROM devices WHERE fleet_id IS NOT NULL GROUP BY fleet_id`),
+    store.pausedDevices(f.person),
   ])
   const aggBy = new Map<string, Row>(agg.map(r => [r.id, r]))
   const seenBy = new Map<string, Row>(seen.map(r => [r.id, r]))
@@ -179,6 +180,8 @@ export async function people(store: Store, f: Filters) {
         trend: days.map(d => dayCost.get(p.id)?.get(d) ?? 0),
         last_seen: seenFor(p)?.last_seen ?? null,
         data_through: seenFor(p)?.data_through ?? null,
+        // Devices whose scheduled sync stopped until the person accepts again; absent when none.
+        ...(paused.has(p.id) ? { sync_paused: paused.get(p.id)! } : {}),
       }
     })
 }

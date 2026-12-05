@@ -36,6 +36,10 @@ interface Fake {
   revokePath: string | undefined
   revokes: Array<string | undefined>
   clientPackage: { version: string; sha256: string; path: string } | undefined
+  installMode: 'all' | 'manual' | undefined
+  statusPath: string | undefined
+  statuses: Array<{ auth: string | undefined; version: string | undefined; body: any }>
+  statusFails: boolean
 }
 
 let fake: Fake
@@ -44,7 +48,7 @@ const originalHome = process.env.HOME
 const originalStore = process.env.CODEBURN_SYNC_TOKEN_STORE
 
 async function startFake(): Promise<Fake> {
-  const f = { enrollBodies: [], traces: [], findings: [], revokes: [], rejectTraces: false, detailLevels: ['summary'], findingsPath: '/v1/findings', revokePath: '/v1/revoke' } as unknown as Fake
+  const f = { enrollBodies: [], traces: [], findings: [], revokes: [], statuses: [], rejectTraces: false, detailLevels: ['summary'], findingsPath: '/v1/findings', revokePath: '/v1/revoke' } as unknown as Fake
   f.server = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', c => chunks.push(c))
@@ -58,8 +62,12 @@ async function startFake(): Promise<Fake> {
         return json(200, {
           version: 1, auth: 'enrollment', enroll_path: '/v1/enroll', traces_path: '/v1/traces',
           max_batch_size: 1000, detail_levels: f.detailLevels, findings_path: f.findingsPath, org_name: 'Acme',
-          revoke_path: f.revokePath, client_package: f.clientPackage,
+          revoke_path: f.revokePath, client_package: f.clientPackage, install_mode: f.installMode, status_path: f.statusPath,
         })
+      }
+      if (f.statusPath && req.url === f.statusPath && req.method === 'POST') {
+        f.statuses.push({ auth: req.headers.authorization, version: req.headers['x-codeburn-client-version'] as string | undefined, body: JSON.parse(text) })
+        return f.statusFails ? json(500, { error: 'internal_error' }) : json(200, { ok: true })
       }
       if (req.url === '/v1/revoke' && req.method === 'POST') {
         f.revokes.push(req.headers.authorization)
@@ -141,6 +149,11 @@ beforeEach(async () => {
   fake.revokePath = '/v1/revoke'
   fake.revokes.length = 0
   fake.clientPackage = undefined
+  // An older team server by default: no install policy and no status endpoint.
+  fake.installMode = undefined
+  fake.statusPath = undefined
+  fake.statuses.length = 0
+  fake.statusFails = false
   parseAllSessionsMock.mockResolvedValue([project()])
   vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
@@ -345,6 +358,124 @@ describe('sync auto run against a team server whose settings change', () => {
     expect(readReceipts().at(-1)).toMatchObject({ result: 'pushed' })
     const resource = fake.traces[0]!.body.resourceSpans[0].resource.attributes
     expect(resource).toContainEqual({ key: 'codeburn.detail_level', value: { stringValue: 'summary' } })
+  })
+})
+
+/**
+ * What an automatic update that adds a core sync field does to a stored acceptance: the new build would send a field
+ * the person never accepted. Simulated by dropping that field from the stored acceptance.
+ */
+async function acceptanceWithoutNewField(mutate?: (input: import('../src/sync/consent.js').FingerprintInput) => void): Promise<void> {
+  const { readSyncConfig, writeSyncConfig } = await import('../src/sync/config.js')
+  const { computeAcceptanceFingerprint } = await import('../src/sync/consent.js')
+  const cfg = readSyncConfig()!
+  const accepted = cfg.auto!.accepted!
+  accepted.input!.outboundFields = accepted.input!.outboundFields.filter(k => k !== 'ai.model_switch_tokens')
+  mutate?.(accepted.input!)
+  accepted.fingerprint = computeAcceptanceFingerprint(accepted.input!)
+  writeSyncConfig(cfg)
+}
+
+describe('sync auto run after an update adds a field', () => {
+  const changed = ['field set (added: ai.model_switch_tokens)']
+
+  it('persists the install policy and status path from discovery at setup', async () => {
+    fake.installMode = 'all'
+    fake.statusPath = '/v1/device/status'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    const { readSyncConfig } = await import('../src/sync/config.js')
+    expect(readSyncConfig()).toMatchObject({ installMode: 'all', statusPath: '/v1/device/status' })
+  })
+
+  it("accepts again on its own and pushes in the same run when the server's install mode is 'all'", async () => {
+    fake.installMode = 'all'
+    fake.statusPath = '/v1/device/status'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept', '--cadence', 'hourly')
+    await acceptanceWithoutNewField()
+    await run('auto', 'run')
+    const { readReceipts, readSyncConfig } = await import('../src/sync/config.js')
+    const receipts = readReceipts()
+    expect(receipts.at(-2)).toMatchObject({ result: 'auto-accepted', changed })
+    expect(receipts.at(-1)).toMatchObject({ result: 'pushed' })
+    expect(fake.traces.length).toBeGreaterThan(0)
+    expect(fake.statuses).toHaveLength(0)
+    const accepted = readSyncConfig()!.auto!.accepted!
+    expect(accepted).toMatchObject({ cadence: 'hourly', attribution: false })
+    expect(accepted.input!.outboundFields).toContain('ai.model_switch_tokens')
+    expect(accepted.disclosure).toContain('ai.model_switch_tokens')
+    expect(receipts.at(-1)!.fingerprint).toBe(accepted.fingerprint)
+  })
+
+  it('never accepts on its own for a different destination', async () => {
+    fake.installMode = 'all'
+    fake.statusPath = '/v1/device/status'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    await acceptanceWithoutNewField(input => { input.destination = 'https://other.example' })
+    await run('auto', 'run')
+    const { readReceipts } = await import('../src/sync/config.js')
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required' })
+    expect(fake.traces).toHaveLength(0)
+  })
+
+  it("pauses in 'manual' mode, tells the server without sending usage, and clears it once accepted", async () => {
+    fake.installMode = 'manual'
+    fake.statusPath = '/v1/device/status'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    await acceptanceWithoutNewField()
+    await run('auto', 'run')
+    const { readReceipts, readSyncConfig } = await import('../src/sync/config.js')
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required', changed })
+    expect(fake.traces).toHaveLength(0)
+    expect(fake.statuses).toEqual([{ auth: 'Bearer cbd_secret', version: expect.any(String), body: { state: 'acceptance-required', changed } }])
+    expect(readSyncConfig()!.auto!.pauseReported).toBeTruthy()
+
+    // sync status and auto status both say why nothing is being sent.
+    const err = vi.mocked(process.stderr.write)
+    const out = vi.mocked(process.stdout.write)
+    err.mockClear()
+    out.mockClear()
+    await run('status')
+    expect(err.mock.calls.map(c => String(c[0])).join('')).toContain('Automatic sync is paused')
+    await run('auto', 'status')
+    expect(out.mock.calls.map(c => String(c[0])).join('')).toContain('codeburn sync auto enable --accept')
+
+    await run('auto', 'enable', '--accept')
+    expect(readSyncConfig()!.auto!.pauseReported).toBeTruthy()
+    parseAllSessionsMock.mockResolvedValue([project()])
+    await run('auto', 'run')
+    expect(fake.statuses.at(-1)!.body).toEqual({ state: 'ok' })
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'pushed' })
+    expect(fake.traces.length).toBeGreaterThan(0)
+    expect(readSyncConfig()!.auto!.pauseReported).toBeUndefined()
+  })
+
+  it('keeps today\'s behaviour against an older server: pauses, reports nothing, pushes nothing', async () => {
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    await acceptanceWithoutNewField()
+    await run('auto', 'run')
+    const { readReceipts, readSyncConfig } = await import('../src/sync/config.js')
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required', changed })
+    expect(fake.traces).toHaveLength(0)
+    expect(fake.statuses).toHaveLength(0)
+    expect(readSyncConfig()!.auto!.pauseReported).toBeUndefined()
+  })
+
+  it('a failing status report never stops the run', async () => {
+    fake.statusPath = '/v1/device/status'
+    fake.statusFails = true
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    await acceptanceWithoutNewField()
+    await run('auto', 'run')
+    const { readSyncConfig, readReceipts } = await import('../src/sync/config.js')
+    expect(fake.statuses).toHaveLength(1)
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required' })
+    // Not remembered as reported, so nothing claims the server knows.
+    expect(readSyncConfig()!.auto!.pauseReported).toBeUndefined()
   })
 })
 

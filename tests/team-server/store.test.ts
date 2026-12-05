@@ -133,6 +133,18 @@ describe.each(BACKENDS)('store (%s)', backend => {
     expect([Number(again!.model_switches), Number(again!.model_switch_tokens)]).toEqual([2, 120_000])
   })
 
+  it('upgrades a v6 database: adds the device sync state columns', async () => {
+    ts = await makeStore(backend)
+    const db = ts.store.db
+    const { person } = await ts.store.addPerson({ name: 'Ann', email: '', team: '' })
+    for (const c of ['sync_state', 'sync_state_at', 'sync_reason']) await db.all(`ALTER TABLE devices DROP COLUMN ${c}`)
+    await db.all('UPDATE schema_version SET version = 6')
+    await migrate(db)
+    expect(await ts.store.all('SELECT version FROM schema_version')).toEqual([{ version: SCHEMA_VERSION }])
+    expect((await ts.store.pausedDevices()).size).toBe(0)
+    expect(await ts.store.getPerson(person.id)).toBeTruthy()
+  })
+
   it('upgrades a v4 database: adds the span column and rebuilds daily_usage with the switch counts', async () => {
     ts = await makeStore(backend)
     const db = ts.store.db

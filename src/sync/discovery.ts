@@ -28,6 +28,13 @@ export interface CodeburnDiscoveryDoc {
   fleet?: boolean
   /** The CLI build a team server distributes (self-hosted team servers only). */
   client_package?: ClientPackageInfo
+  /**
+   * The team server admin's install policy. 'all' also lets a scheduled run accept again on its own when an automatic
+   * update changes what it sends. Absent (older servers) behaves as 'manual'.
+   */
+  install_mode?: 'all' | 'manual'
+  /** Where a scheduled run reports that it is paused waiting for acceptance (team servers that support it). */
+  status_path?: string
 }
 
 export interface ClientPackageInfo { version: string; sha256: string; path: string }
@@ -151,6 +158,8 @@ export function parseDiscoveryDoc(raw: unknown): CodeburnDiscoveryDoc {
     ...(typeof doc.org_name === 'string' && doc.org_name ? { org_name: doc.org_name.slice(0, 200) } : {}),
     ...(doc.fleet === true ? { fleet: true } : {}),
     ...(client_package ? { client_package } : {}),
+    ...(enrollment && (doc.install_mode === 'all' || doc.install_mode === 'manual') ? { install_mode: doc.install_mode } : {}),
+    ...(enrollment && typeof doc.status_path === 'string' && doc.status_path.startsWith('/') ? { status_path: doc.status_path } : {}),
   }
 }
 

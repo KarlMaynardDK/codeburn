@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { usd } from '@/lib/utils'
 import { ApiError, getProfile, saveProfile, type Profile as ProfileData } from '../lib/api'
-import { Button, ErrorNote, Loading, Panel } from '../ui'
+import { Button, ErrorNote, Loading, Panel, SyncPausedNote } from '../ui'
 
 const NAME_MAX_LENGTH = 100
 const TEAM_MAX_LENGTH = 64
@@ -62,6 +62,7 @@ function ProfileForm({ profile }: { profile: ProfileData }) {
         save.mutate()
       }}
     >
+      <SyncPausedNote pauses={profile.sync_paused} self />
       <Panel title="My details">
         <div className="flex max-w-lg flex-col gap-3">
           <label className="flex flex-col gap-1 text-xs text-tertiary-foreground">

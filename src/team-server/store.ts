@@ -26,7 +26,7 @@ export function newId(prefix: string): string {
   return prefix + randomBytes(8).toString('hex')
 }
 
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 /**
  * Span columns added in schema v2, with their defaults. Spans stored before v2 read as zero, empty or
@@ -115,10 +115,23 @@ function migrationV5(real: string, int: string): string[] {
  * ordinary people row with fleet_id and the member's id on the fleet's side (external_id). fleets comes from schemaStatements.
  */
 async function migrationV6(q: Querier, kind: Db['kind']): Promise<void> {
+  await addTextColumns(q, kind, [['enrollments', 'fleet_id'], ['devices', 'fleet_id'], ['people', 'fleet_id'], ['people', 'external_id']])
+}
+
+/**
+ * Statements that move a v6 database to v7: whether a device's scheduled sync is paused waiting for the person to
+ * accept again (what it would send changed), when it said so, and what changed.
+ */
+async function migrationV7(q: Querier, kind: Db['kind']): Promise<void> {
+  await addTextColumns(q, kind, [['devices', 'sync_state'], ['devices', 'sync_state_at'], ['devices', 'sync_reason']])
+}
+
+/** Adds nullable TEXT columns that are not there yet (schemaStatements already creates them on a new database). */
+async function addTextColumns(q: Querier, kind: Db['kind'], columns: ReadonlyArray<readonly [string, string]>): Promise<void> {
   const has = async (table: string, column: string) => (kind === 'postgres'
     ? await q.all(`SELECT 1 AS x FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`, [table, column])
     : await q.all(`SELECT 1 AS x FROM pragma_table_info(?) WHERE name = ?`, [table, column])).length > 0
-  for (const [table, column] of [['enrollments', 'fleet_id'], ['devices', 'fleet_id'], ['people', 'fleet_id'], ['people', 'external_id']] as const) {
+  for (const [table, column] of columns) {
     if (!(await has(table, column))) await q.all(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
   }
 }
@@ -133,7 +146,7 @@ export function schemaStatements(real: string, int: string): string[] {
   return [
     `CREATE TABLE IF NOT EXISTS schema_version (version ${int} NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, team TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, fleet_id TEXT, external_id TEXT)`,
-    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, cred_hash TEXT NOT NULL UNIQUE, label TEXT, client_device_id TEXT, created_at TEXT NOT NULL, last_seen TEXT, revoked_at TEXT, coverage_through TEXT, client_version TEXT, fleet_id TEXT)`,
+    `CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, cred_hash TEXT NOT NULL UNIQUE, label TEXT, client_device_id TEXT, created_at TEXT NOT NULL, last_seen TEXT, revoked_at TEXT, coverage_through TEXT, client_version TEXT, fleet_id TEXT, sync_state TEXT, sync_state_at TEXT, sync_reason TEXT)`,
     `CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, person_id TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, fleet_id TEXT)`,
     `CREATE TABLE IF NOT EXISTS fleets (id TEXT PRIMARY KEY, name TEXT NOT NULL, team TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT)`,
     // Teams a person may see and manage as a team admin. Additive: older servers ignore it.
@@ -181,6 +194,7 @@ export async function migrate(db: Db): Promise<void> {
     if (from < 4) for (const stmt of migrationV4(int, from)) await q.all(stmt)
     if (from < 5) for (const stmt of migrationV5(real, int)) await q.all(stmt)
     if (from < 6) await migrationV6(q, db.kind)
+    if (from < 7) await migrationV7(q, db.kind)
     // After the migrations: on an older database the column exists only once migrationV6 has run. NULLs never collide.
     await q.all(`CREATE UNIQUE INDEX IF NOT EXISTS people_fleet_member ON people (fleet_id, external_id)`)
     if (!stored) await q.all('INSERT INTO schema_version (version) VALUES (?)', [SCHEMA_VERSION])
@@ -221,6 +235,11 @@ export interface Fleet { id: string; name: string; team: string; source: string;
 export const MAX_FLEET_MEMBERS = 1000
 
 export interface Person { id: string; name: string; email: string; team: string; revoked_at: string | null }
+
+/** What a device's scheduled sync last reported: 'acceptance-required' = paused until the person accepts again. */
+export type SyncState = 'ok' | 'acceptance-required'
+export const SYNC_REASON_MAX_LENGTH = 300
+export interface DeviceSyncState { sync_state: SyncState | null; sync_state_at: string | null; sync_reason: string | null }
 
 /** A signed-in viewer. Viewer keys and GitLab admins see everything; members see only their own person. */
 export type Viewer =
@@ -623,13 +642,45 @@ export class Store {
     return { deviceId: rows[0]!.device_id as string, personId: rows[0]!.person_id as string, ...(fleetId ? { fleetId } : {}) }
   }
 
-  async listPeople(): Promise<Array<Person & { fleet_id: string | null; devices: Array<{ id: string; label: string | null; last_seen: string | null; revoked_at: string | null; client_version: string | null }> }>> {
+  async listPeople(): Promise<Array<Person & { fleet_id: string | null; devices: Array<{ id: string; label: string | null; last_seen: string | null; revoked_at: string | null; client_version: string | null } & DeviceSyncState> }>> {
     const people = await this.all('SELECT id, name, email, team, revoked_at, fleet_id FROM people ORDER BY created_at, id')
-    const devices = await this.all('SELECT id, person_id, label, last_seen, revoked_at, client_version FROM devices ORDER BY created_at, id')
+    const devices = await this.all('SELECT id, person_id, label, last_seen, revoked_at, client_version, sync_state, sync_state_at, sync_reason FROM devices ORDER BY created_at, id')
     return people.map(p => ({
       id: p.id, name: p.name, email: p.email, team: p.team, revoked_at: p.revoked_at ?? null, fleet_id: p.fleet_id ?? null,
-      devices: devices.filter(d => d.person_id === p.id).map(d => ({ id: d.id, label: d.label ?? null, last_seen: d.last_seen ?? null, revoked_at: d.revoked_at ?? null, client_version: d.client_version ?? null })),
+      devices: devices.filter(d => d.person_id === p.id).map(d => ({
+        id: d.id, label: d.label ?? null, last_seen: d.last_seen ?? null, revoked_at: d.revoked_at ?? null, client_version: d.client_version ?? null,
+        sync_state: d.sync_state ?? null, sync_state_at: d.sync_state_at ?? null, sync_reason: d.sync_reason ?? null,
+      })),
     }))
+  }
+
+  /**
+   * Records what a device's scheduled sync reported about itself. 'acceptance-required' means it stopped pushing until
+   * the person accepts again, so the dashboard can show why its usage stopped arriving.
+   */
+  async setSyncState(deviceId: string, state: SyncState, reason: string | null): Promise<void> {
+    await this.all('UPDATE devices SET sync_state = ?, sync_state_at = ?, sync_reason = ? WHERE id = ?',
+      [state, nowIso(), state === 'ok' ? null : (reason ?? '').slice(0, SYNC_REASON_MAX_LENGTH) || null, deviceId])
+  }
+
+  /** A device that pushes usage is syncing again: clears a pause it reported. One cheap no-op write when it wasn't paused. */
+  async clearSyncPause(deviceId: string): Promise<void> {
+    await this.all(`UPDATE devices SET sync_state = 'ok', sync_state_at = ?, sync_reason = NULL WHERE id = ? AND sync_state = 'acceptance-required'`, [nowIso(), deviceId])
+  }
+
+  /** Active devices whose scheduled sync is paused waiting for acceptance, keyed by person. */
+  async pausedDevices(personId?: string): Promise<Map<string, Array<{ device_id: string; label: string | null; since: string | null; reason: string | null }>>> {
+    const rows = await this.all(
+      `SELECT id, person_id, label, sync_state_at, sync_reason FROM devices
+       WHERE revoked_at IS NULL AND fleet_id IS NULL AND sync_state = 'acceptance-required'${personId ? ' AND person_id = ?' : ''}
+       ORDER BY sync_state_at, id`, personId ? [personId] : [])
+    const out = new Map<string, Array<{ device_id: string; label: string | null; since: string | null; reason: string | null }>>()
+    for (const r of rows) {
+      const list = out.get(r.person_id) ?? []
+      list.push({ device_id: r.id, label: r.label ?? null, since: r.sync_state_at ?? null, reason: r.sync_reason ?? null })
+      out.set(r.person_id, list)
+    }
+    return out
   }
 
   /** Revokes a person (and implicitly all their devices), a fleet, a single device, or a viewer key and its sessions. */

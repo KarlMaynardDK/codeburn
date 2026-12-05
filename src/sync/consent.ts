@@ -185,6 +185,8 @@ export interface AcceptanceRecord {
 export interface AutoSyncConfig {
   accepted?: AcceptanceRecord
   killed?: boolean
+  /** When a scheduled run last told the team server it is paused; cleared once it reports running again. */
+  pauseReported?: string
   lastRun?: {
     at: string
     result: string
@@ -195,6 +197,8 @@ export type ReceiptResult =
   | { result: 'killed' }
   | { result: 'not-accepted' }
   | { result: 'acceptance-required'; changed: string[] }
+  /** The team server's install policy ('all') let the scheduled run accept the change itself. */
+  | { result: 'auto-accepted'; changed: string[] }
   | { result: 'pushed'; spans: number }
   | { result: 'updated'; from: string; to: string }
   | { result: 'update-failed'; from: string; to: string; reason: string }

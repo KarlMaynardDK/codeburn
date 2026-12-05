@@ -5,7 +5,7 @@ import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/DataTable'
 import { cn } from '@/lib/utils'
 import { downloadCsv, toCsv, type CsvValue } from './lib/csv'
-import { ApiError } from './lib/api'
+import { ApiError, type SyncPause } from './lib/api'
 
 export function Panel({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   return (
@@ -92,6 +92,47 @@ export function LinesChangedNote() {
       Codex), a file written in one go counts as zero lines, an edited line counts once as added and once as removed, and
       the number of lines says nothing about the value of the work.
     </Note>
+  )
+}
+
+export const SYNC_ACCEPT_COMMAND = 'codeburn sync auto enable --accept'
+
+/** A small badge for a person whose scheduled sync is paused on at least one device. */
+export function SyncPausedBadge({ pauses }: { pauses?: SyncPause[] }) {
+  if (!pauses?.length) return null
+  return (
+    <span
+      className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs"
+      title={`Sync paused: needs acceptance on the device (${SYNC_ACCEPT_COMMAND})`}
+    >
+      sync paused
+    </span>
+  )
+}
+
+/**
+ * Why a person's usage stopped arriving: a scheduled run found that what it would send changed (usually after an
+ * automatic update) and waits for the person to accept again on that device.
+ */
+export function SyncPausedNote({ pauses, self }: { pauses?: SyncPause[]; self?: boolean }) {
+  if (!pauses?.length) return null
+  const when = (s: string | null) => (s ? s.slice(0, 16).replace('T', ' ') : 'unknown')
+  return (
+    <div className="rounded-md border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-sm">
+      <div className="font-semibold">Sync paused: needs acceptance on the device</div>
+      <p className="mt-1 text-xs text-tertiary-foreground">
+        What {self ? 'your' : 'this'} device would send changed, so scheduled syncs send nothing until {self ? 'you accept' : 'the person accepts'} again
+        by running <code className="rounded bg-muted px-1">{SYNC_ACCEPT_COMMAND}</code> on it.
+      </p>
+      <ul className="mt-2 flex flex-col gap-0.5 text-xs">
+        {pauses.map((p) => (
+          <li key={p.device_id}>
+            {p.label ?? p.device_id}: paused since {when(p.since)}
+            {p.reason ? <span className="text-tertiary-foreground"> ({p.reason})</span> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

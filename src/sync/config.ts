@@ -39,6 +39,10 @@ export interface SyncConfig {
   shareCoaching?: boolean
   /** YYYY-MM-DD (UTC) of the last successful coaching upload. */
   lastCoachingSent?: string
+  /** Team server install policy at last discovery; 'all' lets a scheduled run accept again after an automatic update. */
+  installMode?: 'all' | 'manual'
+  /** Where a paused scheduled run reports itself (team servers that support it). */
+  statusPath?: string
   /** Team enrollments install the server's CLI build before a scheduled push. Default on; false turns it off. */
   autoUpdate?: boolean
   auto?: AutoSyncConfig
@@ -89,6 +93,8 @@ export function readSyncConfig(): SyncConfig | null {
       ...(typeof data.lastFindingsSent === 'string' ? { lastFindingsSent: data.lastFindingsSent } : {}),
       ...(typeof data.shareCoaching === 'boolean' ? { shareCoaching: data.shareCoaching } : {}),
       ...(typeof data.lastCoachingSent === 'string' ? { lastCoachingSent: data.lastCoachingSent } : {}),
+      ...(data.installMode === 'all' || data.installMode === 'manual' ? { installMode: data.installMode } : {}),
+      ...(typeof data.statusPath === 'string' && data.statusPath.startsWith('/') ? { statusPath: data.statusPath } : {}),
       ...(typeof data.autoUpdate === 'boolean' ? { autoUpdate: data.autoUpdate } : {}),
       auto: typeof data.auto === 'object' && data.auto ? (data.auto as AutoSyncConfig) : undefined,
     }

@@ -91,6 +91,8 @@ export type Profile = {
   teams: string[]
   /** Every project the member has sent usage for, under its real name. Only the member ever sees these. */
   projects: Array<{ project: string; hidden: boolean; cost: number }>
+  /** The member's own devices whose scheduled sync is paused until they accept again. */
+  sync_paused?: SyncPause[]
 }
 export type ProfileChange = { name?: string; team?: string; hidden_projects?: string[] }
 export const getProfile = () => request<Profile>('GET', '/api/team/profile')
@@ -177,7 +179,11 @@ export type PersonRow = Extras & {
   last_seen?: string | null
   /** Latest date any of the person's devices reported its data complete through. */
   data_through?: string | null
+  /** Devices whose scheduled sync is paused until the person accepts again. Absent when none (or an older server). */
+  sync_paused?: SyncPause[]
 }
+/** A device whose scheduled sync stopped because what it would send changed and needs the person's acceptance. */
+export type SyncPause = { device_id: string; label: string | null; since: string | null; reason: string | null }
 export type NameRow = { kind: 'mcp' | 'skill' | 'subagent' | string; name: string; calls: number; cost: number; people: number }
 export type ToolsData = { names: NameRow[]; plan_mode: { calls: number; people: number; share: number } }
 export type RepoRow = { repo: string; sessions: number; cost: number; people: number; prs: number; commits: number; landed: number; reverted: number }

@@ -7,7 +7,7 @@ import { fmtNum, fmtTokens, label, usd } from '@/lib/utils'
 import { getPeople, getPerson, type Breakdown, type Filters, type Meta, type PersonRow } from '../lib/api'
 import { PersonActions } from '../PersonActions'
 import { DailyChart, Spark } from '../DailyChart'
-import { Button, CsvButton, Empty, ErrorNote, LinesChangedNote, Loading, Panel, TablePanel } from '../ui'
+import { Button, CsvButton, Empty, ErrorNote, LinesChangedNote, Loading, Panel, SyncPausedBadge, SyncPausedNote, TablePanel } from '../ui'
 import { OutcomesView } from './Outcomes'
 import { PersonInsights } from './Insights'
 import { Work } from './Work'
@@ -60,6 +60,7 @@ export function People({ filters, onOpen, meta }: { filters: Filters; onOpen: (i
             <button type="button" className="text-primary hover:underline" onClick={() => onOpen(p.id)}>
               {p.name}
               {p.kind === 'agent' && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">agent</span>}
+              <SyncPausedBadge pauses={p.sync_paused} />
             </button>
           ),
           team: p.team ?? '-',
@@ -74,8 +75,8 @@ export function People({ filters, onOpen, meta }: { filters: Filters; onOpen: (i
           through: p.data_through ?? '-',
           actions: meta ? <PersonActions meta={meta} personId={p.id} name={p.name} /> : null,
         }))}
-        csvHeaders={['Person', 'Email', 'Team', 'Cost USD', 'Input tokens', 'Output tokens', 'Cache read tokens', 'Cache write tokens', 'Calls', 'Cache read ratio', 'One-shot rate', 'Top model', 'Last seen', 'Data through']}
-        csv={people.map((p) => [p.name, p.email, p.team, p.cost, p.input, p.output, p.cache_read, p.cache_write, p.calls, p.cache_read_ratio, p.one_shot_rate, p.top_model, p.last_seen, p.data_through])}
+        csvHeaders={['Person', 'Email', 'Team', 'Cost USD', 'Input tokens', 'Output tokens', 'Cache read tokens', 'Cache write tokens', 'Calls', 'Cache read ratio', 'One-shot rate', 'Top model', 'Last seen', 'Data through', 'Sync paused']}
+        csv={people.map((p) => [p.name, p.email, p.team, p.cost, p.input, p.output, p.cache_read, p.cache_write, p.calls, p.cache_read_ratio, p.one_shot_rate, p.top_model, p.last_seen, p.data_through, p.sync_paused?.length ? 'yes' : ''])}
       />
       <LinesChangedNote />
     </div>
@@ -144,6 +145,7 @@ function Detail({ d }: { d: Awaited<ReturnType<typeof getPerson>> }) {
       <h2 className="text-lg font-semibold">
         {p.name} <span className="text-sm font-normal text-tertiary-foreground">{p.team ?? ''} {p.email ?? ''}</span>
       </h2>
+      <SyncPausedNote pauses={p.sync_paused} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="Spend" value={usd(p.cost)} accent />
         <MetricCard label="Tokens" value={fmtTokens(tok(p))} />

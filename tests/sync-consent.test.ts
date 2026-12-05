@@ -9,6 +9,7 @@ import {
   buildDisclosure,
   CORE_SYNC_FIELD_MEANINGS,
   detectFingerprintChanges,
+  buildReceipt,
   type FingerprintInput,
   type DisclosureInput,
 } from '../src/sync/consent.js'
@@ -427,6 +428,20 @@ describe('Receipts', () => {
     expect(last5).toHaveLength(5)
     expect(last5[0]?.at).toContain('01-06')
     expect(last5[4]?.at).toContain('01-10')
+  })
+
+  it('builds an auto-accepted receipt carrying what changed', () => {
+    expect(buildReceipt('2024-01-01T00:00:00Z', 'fp', { result: 'auto-accepted', changed: ['field set (added: ai.x)'] }))
+      .toEqual({ at: '2024-01-01T00:00:00Z', fingerprint: 'fp', result: 'auto-accepted', changed: ['field set (added: ai.x)'] })
+  })
+
+  it('round-trips the team server install mode and status path through config, dropping bad values', () => {
+    writeSyncConfig({ baseUrl: 'https://t.example', clientId: 'Acme', tracesPath: '/v1/traces', issuer: '', authMode: 'enrollment', installMode: 'all', statusPath: '/v1/device/status' })
+    expect(readSyncConfig()).toMatchObject({ installMode: 'all', statusPath: '/v1/device/status' })
+    writeSyncConfig({ baseUrl: 'https://t.example', clientId: 'Acme', tracesPath: '/v1/traces', issuer: '', installMode: 'yes' as never, statusPath: 'nope' })
+    const cfg = readSyncConfig()!
+    expect(cfg.installMode).toBeUndefined()
+    expect(cfg.statusPath).toBeUndefined()
   })
 
   it('returns empty array when receipts file does not exist', () => {

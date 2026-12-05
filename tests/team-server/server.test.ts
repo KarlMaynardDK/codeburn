@@ -788,4 +788,52 @@ describe.each(BACKENDS)('team server (%s)', backend => {
       expect(await t.store.teamsAdministered(ann.person.id)).toEqual([])
     })
   })
+
+  describe('scheduled sync pause', () => {
+    it('advertises the install mode and the status path', async () => {
+      t = await startServer(backend)
+      let doc = await (await fetch(`${t.base}/.well-known/codeburn-export.json`)).json() as any
+      expect(doc).toMatchObject({ install_mode: 'manual', status_path: '/v1/device/status' })
+      await t.cleanup()
+      t = await startServer(backend, { install_mode: 'all' })
+      doc = await (await fetch(`${t.base}/.well-known/codeburn-export.json`)).json()
+      expect(doc.install_mode).toBe('all')
+    })
+
+    it('stores a reported pause with last_seen and client version, shows it, and clears it on the next push', async () => {
+      t = await startServer(backend)
+      const ann = await enrollPerson(t, 'Ann')
+      const auth = { authorization: `Bearer ${ann.cred}` }
+      expect((await post(t.base, '/v1/device/status', { state: 'acceptance-required' })).status).toBe(401)
+      expect((await post(t.base, '/v1/device/status', { state: 'bogus' }, auth)).status).toBe(400)
+      const changed = ['field set (added: ai.new_thing)', 'x'.repeat(500)]
+      const r = await post(t.base, '/v1/device/status', { state: 'acceptance-required', changed }, { ...auth, 'x-codeburn-client-version': '9.9.9' })
+      expect(r.status).toBe(200)
+
+      const [device] = (await t.store.listPeople())[0]!.devices
+      expect(device).toMatchObject({ sync_state: 'acceptance-required', client_version: '9.9.9' })
+      expect(device!.last_seen).toBeTruthy()
+      expect(device!.sync_reason!.startsWith('field set (added: ai.new_thing); xxx')).toBe(true)
+      expect(device!.sync_reason!.length).toBeLessThanOrEqual(300)
+
+      const viewer = await viewerClient(t)
+      const people = (await viewer.get('/api/team/people')).json.people
+      expect(people[0].sync_paused).toEqual([expect.objectContaining({ device_id: ann.deviceId, label: 'Ann-laptop' })])
+      expect((await viewer.get(`/api/team/people/${ann.person.id}`)).json.person.sync_paused).toHaveLength(1)
+
+      // Any push means the device is syncing again.
+      expect((await send(t, ann.cred, [span({ id: 'p1' })])).status).toBe(200)
+      expect((await t.store.listPeople())[0]!.devices[0]).toMatchObject({ sync_state: 'ok', sync_reason: null })
+      expect((await viewer.get('/api/team/people')).json.people[0].sync_paused).toBeUndefined()
+    })
+
+    it('a device can report itself running again', async () => {
+      t = await startServer(backend)
+      const ann = await enrollPerson(t, 'Ann')
+      const auth = { authorization: `Bearer ${ann.cred}` }
+      await post(t.base, '/v1/device/status', { state: 'acceptance-required', changed: ['detail level'] }, auth)
+      expect((await post(t.base, '/v1/device/status', { state: 'ok' }, auth)).status).toBe(200)
+      expect((await t.store.listPeople())[0]!.devices[0]).toMatchObject({ sync_state: 'ok', sync_reason: null })
+    })
+  })
 })

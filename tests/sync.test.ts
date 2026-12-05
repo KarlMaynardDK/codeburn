@@ -61,6 +61,22 @@ describe('parseDiscoveryDoc', () => {
     expect(() => parseDiscoveryDoc({ auth: 'enrollment' })).toThrow('enroll_path')
   })
 
+  it('reads install_mode and status_path from team servers only, dropping anything malformed', () => {
+    const team = { auth: 'enrollment', enroll_path: '/v1/enroll' }
+    expect(parseDiscoveryDoc({ ...team, install_mode: 'all', status_path: '/v1/device/status' }))
+      .toMatchObject({ install_mode: 'all', status_path: '/v1/device/status' })
+    expect(parseDiscoveryDoc({ ...team, install_mode: 'manual' }).install_mode).toBe('manual')
+    const odd = parseDiscoveryDoc({ ...team, install_mode: 'everything', status_path: 'https://elsewhere.example/x' })
+    expect(odd.install_mode).toBeUndefined()
+    expect(odd.status_path).toBeUndefined()
+    // Older team servers advertise neither: the client keeps pausing for acceptance and reports nothing.
+    const old = parseDiscoveryDoc(team)
+    expect('install_mode' in old || 'status_path' in old).toBe(false)
+    const oidc = parseDiscoveryDoc({ issuer: 'https://idp.example', client_id: 'y', install_mode: 'all', status_path: '/s' })
+    expect(oidc.install_mode).toBeUndefined()
+    expect(oidc.status_path).toBeUndefined()
+  })
+
   it('still requires issuer/client_id when auth is not enrollment', () => {
     expect(() => parseDiscoveryDoc({ version: 1, auth: 'oidc', client_id: 'y' })).toThrow('issuer')
   })

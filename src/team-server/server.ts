@@ -103,6 +103,11 @@ export function discoveryDoc(config: TeamServerConfig, pkg?: ClientPackage) {
     // This server accepts fleet devices: one credential reporting for many members (`codeburn team admin add-fleet`).
     fleet: true,
     ...(pkg ? { client_package: { version: pkg.version, sha256: pkg.sha256, path: pkg.path } } : {}),
+    // 'all': a scheduled run accepts again on its own when an automatic update changes what it sends. Clients that
+    // predate the field ignore it, and so keep pausing for acceptance.
+    install_mode: config.install_mode,
+    // Where a paused scheduled run says so, so the dashboard can show it. Older clients never call it.
+    status_path: '/v1/device/status',
   }
 }
 
@@ -202,6 +207,25 @@ export function createTeamServer(opts: TeamServerOptions): Server {
       return sendJson(res, 200, { ok: true })
     }
 
+    // A scheduled run reports that it is paused (or fine again), without sending usage. It stamps last_seen and the
+    // client version like any authenticated request, so a paused device does not look abandoned.
+    if (path === '/v1/device/status') {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' })
+      const cred = bearer(req)
+      const identity = cred ? await store.authenticateDevice(cred, clientVersion(req)) : null
+      if (!identity) return sendJson(res, 401, { error: 'unauthorized' })
+      const body = await readJson(req, res)
+      if (!body) return
+      const state = body.state
+      if (state !== 'ok' && state !== 'acceptance-required') return sendJson(res, 400, { error: 'invalid_state' })
+      const changed = Array.isArray(body.changed)
+        // eslint-disable-next-line no-control-regex
+        ? body.changed.filter((c): c is string => typeof c === 'string').map(c => c.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200)).slice(0, 20)
+        : []
+      await store.setSyncState(identity.deviceId, state, changed.length > 0 ? changed.join('; ') : null)
+      return sendJson(res, 200, { ok: true })
+    }
+
     if (path === '/v1/traces' || path === '/v1/findings' || path === '/v1/coaching') {
       if (method !== 'POST') return sendJson(res, 405, { error: 'method_not_allowed' })
       const cred = bearer(req)
@@ -246,6 +270,8 @@ export function createTeamServer(opts: TeamServerOptions): Server {
       const wait = spanBudget.take(identity.deviceId, count, scale)
       if (wait > 0) return rateLimited(res, wait)
       const r = await ingestOtlp(store, config, identity, body)
+      // A device that pushes is past any acceptance pause it reported.
+      await store.clearSyncPause(identity.deviceId)
       return sendJson(res, 200, {
         partialSuccess: r.rejected > 0 ? { rejectedSpans: r.rejected, errorMessage: r.errorMessage ?? 'some spans rejected' } : {},
       })

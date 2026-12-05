@@ -166,7 +166,11 @@ async function handleAdmin(ctx: ApiContext, req: IncomingMessage, res: ServerRes
 async function profileResponse(store: Store, personId: string) {
   const person = await store.getPerson(personId)
   if (!person) return null
-  return { name: person.name, email: person.email, team: person.team, teams: await store.distinctTeams(), projects: await store.memberProjects(personId) }
+  const paused = (await store.pausedDevices(personId)).get(personId)
+  return {
+    name: person.name, email: person.email, team: person.team, teams: await store.distinctTeams(), projects: await store.memberProjects(personId),
+    ...(paused ? { sync_paused: paused } : {}),
+  }
 }
 
 /**

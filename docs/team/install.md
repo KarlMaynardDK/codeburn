@@ -70,7 +70,11 @@ calls it already has instead of counting them twice. Re-sent calls do count agai
 (`ingest_spans_per_day` in [server.md](server.md)); a device that runs out is told to wait and finishes on later
 pushes, and restarting the server refills every allowance if a whole team re-sends at once. Anything else, including no answer when there is no terminal
 (for example under a deployment tool), counts as **no**: nothing is accepted, automatic sync stays paused if the build
-sends new fields, and the installer prints those three commands to run later.
+sends new fields, and the installer prints those three commands to run later. A paused device tells the server, so
+the viewer marks it **sync paused** until the person accepts (see [Paused devices](server.md#paused-devices)).
+
+Devices that update themselves on schedule never see this prompt. With `install_mode: all` their next scheduled run
+accepts the new fields itself and keeps pushing; with `manual` it pauses and shows as paused in the viewer.
 
 ## Endpoints
 

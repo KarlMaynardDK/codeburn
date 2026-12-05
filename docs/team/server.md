@@ -76,14 +76,21 @@ Every key below can also be set by an environment variable (listed in the table 
   - `true`: one count-only snapshot per person a day is stored from clients that turned coaching sharing on. See
     "Coaching snapshots" below.
 - `install_mode` (`CODEBURN_TEAM_INSTALL_MODE`): what the generated `/install.sh` and `/install.ps1` do once the
-  machine is connected. It does not change what the server accepts; that is decided by the `accept_*` settings.
+  machine is connected, and whether a scheduled run may accept again by itself after an
+  [automatic update](#automatic-updates) changes what it sends. It does not change what the server accepts; that is
+  decided by the `accept_*` settings. The discovery document advertises it as `install_mode`.
   - `manual` (default): the installer sets up the CLI and enrollment and stops there. Each person decides what to send
     and turns on automatic sync with `codeburn sync auto enable --accept`. Use this when people should consent to each
-    part themselves.
+    part themselves. When an update changes what a device sends, its automatic sync pauses until the person accepts
+    again, and the viewer marks it [paused](#paused-devices).
   - `all`: the installer also runs `codeburn sync config all on` (send everything this server accepts),
     `codeburn sync auto enable --accept` (automatic sync on) and `codeburn sync push --since all` (send the existing
     history, up to the 183-day limit below), without asking. The script prints what it is doing and how to undo it
     (`codeburn sync config all off`). Use this only for a rollout the organisation has already decided on.
+    When an update changes what a device sends, its next scheduled run accepts the change itself (keeping the
+    person's cadence and work-matching choice), writes an `auto-accepted` receipt with what changed, and pushes in
+    the same run. It never does this for a different destination, or when the person turned automatic sync off.
+    Clients older than this behaviour pause as in `manual`.
 - `retention_days` (`CODEBURN_TEAM_RETENTION_DAYS`): how long stored data is kept. Raw spans, rollups and sessions older
   than this many days are deleted on startup and every 24 hours. Default 400. This is separate from the 183-day limit on
   incoming spans. A value that is not a positive number is ignored.
@@ -133,7 +140,7 @@ is ignored, and the file's value is used.
 | `CODEBURN_TEAM_TRUST_PROXY` | `trust_proxy` | `false` | Boolean. `true` counts failed sign-ins and enrollments per `X-Forwarded-For` client instead of per connection. Only for a server reachable solely through a proxy that sets the header. |
 | `CODEBURN_TEAM_INGEST_SPANS_PER_DAY` | `ingest_spans_per_day` | `5000` | Whole number, 0 or more. Calls one device may send per day on average; it can send 180 days' worth at once. `0` turns the limit off. |
 | `CODEBURN_TEAM_CLIENT_PACKAGE` | (flag `--client-package`) | unset | Path to the `npm pack` tarball of the CLI to serve at `/install/*`. Without it the install endpoints return 404. The Docker image sets it. |
-| `CODEBURN_TEAM_INSTALL_MODE` | `install_mode` | `manual` | `manual`: the installer sets up the CLI and enrollment, and each person chooses what to send. `all`: the installer also sends everything the server accepts, turns on automatic sync and pushes existing history, without asking. See [install_mode](#configuration-team-serverjson). |
+| `CODEBURN_TEAM_INSTALL_MODE` | `install_mode` | `manual` | `manual`: the installer sets up the CLI and enrollment, and each person chooses what to send. `all`: the installer also sends everything the server accepts, turns on automatic sync and pushes existing history, without asking, and scheduled runs accept again by themselves after an automatic update changes what is sent. See [install_mode](#configuration-team-serverjson). |
 | `CODEBURN_TEAM_ACCEPT_SESSION_DETAIL` | `accept_session_detail` | `false` | Boolean. `true` stores per-session rows and git attribution. `false` drops session detail on ingest. |
 | `CODEBURN_TEAM_ACCEPT_FINDINGS` | `accept_findings` | `false` | Boolean. `true` accepts `POST /v1/findings` and shows findings on Insights. |
 | `CODEBURN_TEAM_ACCEPT_COACHING` | `accept_coaching` | `false` | Boolean. `true` accepts `POST /v1/coaching` and the coaching-snapshot insights. |
@@ -208,9 +215,23 @@ matches that fingerprint. Otherwise it records `acceptance-required`, sends noth
 - **Updating the client can add fields**, which pauses automatic sync until the person accepts again. The update that
   added turn outcomes, line counts, MCP tool, skill and subagent names and the other per-call counts is one of these.
   Only calls pushed after the update carry the new fields; data already on the server is not re-sent.
-- **While a device is waiting for acceptance**, `codeburn sync push` and `codeburn sync status` print
-  "Automatic sync is paused" with the command to run. `codeburn sync auto status` lists what changed. Manual
-  `codeburn sync push` keeps working throughout.
+- **While a device is waiting for acceptance**, `codeburn sync push`, `codeburn sync status` and
+  `codeburn sync auto status` print "Automatic sync is paused" with the command to run, and `auto status` lists what
+  changed. Manual `codeburn sync push` keeps working throughout.
+- **With `install_mode: all`** a scheduled run accepts such a change itself and keeps pushing; see
+  [install_mode](#configuration-team-serverjson).
+
+<a id="paused-devices"></a>
+**Paused devices in the viewer**
+
+A paused scheduled run sends no usage, but it reports its state to `POST /v1/device/status` (advertised as
+`status_path` in the discovery document) with the device credential: `acceptance-required` and the list of what
+changed, nothing else. That updates the device's last seen time and client version, and the People page marks the
+person **sync paused**; their page and their own profile say "Sync paused: needs acceptance on the device" with the
+command to run (`codeburn sync auto enable --accept`) and what changed. `codeburn team admin list` shows
+`SYNC PAUSED` on the device. The mark clears as soon as the device pushes usage again, or reports that it is running
+again after the person accepted. Clients older than this report nothing, so their devices only look quiet. The
+server stores the state on the device row and upgrades its database in place (schema v7).
 
 ### Changing server settings
 
@@ -291,8 +312,9 @@ pushes. If it differs from the installed version (any difference, so rollbacks a
 
 If the update fails (no permission, server unreachable, a managed install, a checksum mismatch), the run writes an
 `update-failed` receipt with the reason and **still syncs with the installed build**, so a stuck update never stops
-usage reaching the server. If the new build changes what is sent, the acceptance fingerprint changes and the pushes
-pause until the member accepts again, as described below.
+usage reaching the server. If the new build changes what is sent, the acceptance fingerprint changes: with
+`install_mode: manual` the pushes pause until the member accepts again (as described below), with `all` the run
+accepts again by itself.
 
 Turn it off per device with `codeburn sync auto updates off` (`on` to restore; no argument shows the state), or with
 `CODEBURN_NO_AUTO_UPDATE=1` in the scheduler's environment. `codeburn sync status` shows the setting. It never applies
@@ -301,10 +323,11 @@ to OIDC setups, and a manual `codeburn sync push` doesn't update; it only prints
 **Updates and automatic sync**
 
 A new build usually sends exactly the same fields, and automatic sync carries on. When a build changes what is
-sent (new span attributes, or a new wire contract version), the acceptance fingerprint no longer matches. Automatic
-sync on that device then pauses until the person runs `codeburn sync auto enable --accept` again; see
+sent (new span attributes, or a new wire contract version), the acceptance fingerprint no longer matches. With
+`install_mode: manual`, automatic sync on that device then pauses until the person runs
+`codeburn sync auto enable --accept` again, and the viewer marks it [paused](#paused-devices); see
 [Automatic sync acceptance](#automatic-sync-acceptance). Mention it in the rollout note when a release changes what
-sync sends.
+sync sends. With `install_mode: all`, the scheduled run accepts the change itself and carries on.
 
 ## GitLab sign-in
 
@@ -660,13 +683,17 @@ How it works:
 ## Endpoints
 
 - `GET /.well-known/codeburn-export.json`: discovery (`auth: "enrollment"`, `enroll_path`, `revoke_path`, `traces_path`,
-  `detail_levels`, `findings_path` when enabled, `client_package` when a client package is configured).
+  `detail_levels`, `findings_path` when enabled, `client_package` when a client package is configured, `install_mode`,
+  `status_path`).
 - `GET /install.sh`, `GET /install.ps1`, `GET /install/codeburn-team.tgz` (alias `/install/codeburn.tgz`), `GET /install/codeburn-team-<version>.tgz`: client
   distribution, only when a client package is configured (404 otherwise). No authentication.
 - `POST /v1/enroll`: `{token, label?, device_id?}` returns `{credential, device_id, person}`; 401 for unknown, used,
   expired or revoked tokens.
 - `POST /v1/revoke`: `Authorization: Bearer cbd_...`. Revokes the calling device only (used by `codeburn sync logout`);
   200 `{ok: true}`, 401 when the credential is unknown or already revoked.
+- `POST /v1/device/status`: `{state: "acceptance-required" | "ok", changed?: string[]}`, `Authorization: Bearer cbd_...`.
+  A scheduled run that paused for acceptance (or resumed) says so, without usage; stamps last seen and the client
+  version. 400 `invalid_state`, 401 for an unknown credential. See [Paused devices](#paused-devices).
 - `POST /v1/traces`: OTLP/HTTP JSON, `Authorization: Bearer cbd_...`. Max 1000 spans and 10 MB per request.
   Re-sending a span id overwrites it, so pushes are idempotent. A span id owned by another person is never
   reassigned.

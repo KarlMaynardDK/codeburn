@@ -184,7 +184,7 @@ export function registerTeamCommands(program: Command): void {
             const admins = grants[p.id]
             process.stdout.write(`${p.id}  ${p.name}${p.email ? ` <${p.email}>` : ''}${p.team ? `  [${p.team}]` : ''}${admins?.length ? `  TEAM ADMIN of ${admins.join(', ')}` : ''}${p.fleet_id ? `  AGENT of ${p.fleet_id}` : ''}${p.revoked_at ? '  REVOKED' : ''}\n`)
             for (const d of p.devices) {
-              process.stdout.write(`    ${d.id}  ${d.label ?? '(no label)'}  last seen ${d.last_seen ?? 'never'}  client ${d.client_version ?? 'unknown'}${d.revoked_at ? '  REVOKED' : ''}\n`)
+              process.stdout.write(`    ${d.id}  ${d.label ?? '(no label)'}  last seen ${d.last_seen ?? 'never'}  client ${d.client_version ?? 'unknown'}${d.sync_state === 'acceptance-required' && !d.revoked_at ? `  SYNC PAUSED since ${d.sync_state_at ?? '?'} (accept on the device: codeburn sync auto enable --accept${d.sync_reason ? `; changed: ${d.sync_reason}` : ''})` : ''}${d.revoked_at ? '  REVOKED' : ''}\n`)
             }
           }
         })

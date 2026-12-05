@@ -36,11 +36,13 @@ import {
   CORE_SYNC_FIELD_MEANINGS,
   detectFingerprintChanges,
   isReductionOnly,
+  type AcceptanceRecord,
   type FingerprintInput,
   type DisclosureInput,
   type Receipt,
   buildReceipt,
 } from './consent.js'
+import { reportDeviceStatus } from './device-status.js'
 import { autoUpdateBeforeSync, runSelf } from './auto-update.js'
 import { installSchedule, removeSchedule, getScheduleStatus, scheduleNeedsUpgrade } from './schedule-installer.js'
 import { readFleetConfig, writeFleetConfig, setupFleet, pushFleet, logoutFleet, fleetCredentialStore, isFleetSource, FleetError, type FleetSource } from './fleet.js'
@@ -104,7 +106,13 @@ function refreshServerCapabilities(config: Config, discovery: CodeburnDiscoveryD
     && config.findingsPath === discovery.findings_path
     && config.coachingPath === discovery.coaching_path
     && JSON.stringify(config.clientPackage ?? null) === JSON.stringify(discovery.client_package ?? null)
+    && config.installMode === discovery.install_mode
+    && config.statusPath === discovery.status_path
   if (same) return
+  if (discovery.install_mode) config.installMode = discovery.install_mode
+  else delete config.installMode
+  if (discovery.status_path) config.statusPath = discovery.status_path
+  else delete config.statusPath
   if (discovery.client_package) config.clientPackage = discovery.client_package
   else delete config.clientPackage
   config.detailLevels = discovery.detail_levels
@@ -215,8 +223,70 @@ function pendingAutoAcceptance(config: Config, pluginKeys: ReadonlyMap<string, u
   return detectFingerprintChanges(accepted.input, current)
 }
 
-function autoAcceptanceNotice(changed: string[]): string {
-  return `Automatic sync is paused: what it would send changed (${changed.join(', ')}). Review and accept with: codeburn sync auto enable --accept\n`
+function autoAcceptanceNotice(changed: string[], config?: Config): string {
+  if (config && autoAcceptAllowed(config)) {
+    return `What automatic sync sends changed (${changed.join(', ')}). Your team server accepts such changes for you: the next scheduled run accepts and pushes. To review now: codeburn sync auto enable\n`
+  }
+  return `Automatic sync is paused: what it would send changed (${changed.join(', ')}). Scheduled runs push nothing until you review and accept with: codeburn sync auto enable --accept\n`
+}
+
+/**
+ * The fingerprint, its input and the disclosure text that accepting automatic sync for this config means. Shared by
+ * `auto enable` and the re-acceptance a scheduled run makes when the team server allows it, so both store the same.
+ */
+function buildAcceptance(config: Config, pluginKeys: ReturnType<typeof declaredSyncAttributes>, workMatching: boolean, cadence: 'daily' | 'hourly'): { fingerprintInput: FingerprintInput; fingerprint: string; disclosure: string } {
+  const allKeys = outboundKeysFor(config, pluginKeys)
+  const outboundFields = allKeys.map(key => ({
+    key,
+    disclosure: pluginKeys.get(key)?.disclosure ?? CORE_SYNC_FIELD_MEANINGS.get(key) ?? '(no description)',
+  }))
+  const fingerprintInput = buildAcceptanceFingerprintInput(config, allKeys, workMatching, cadence)
+  const disclosureInput: DisclosureInput = {
+    destination: config.clientId,
+    destinationUrl: config.baseUrl,
+    cadence,
+    outboundFields,
+    workMatching,
+    scopeSinceDays: 7,
+    detailLevel: fingerprintInput.detailLevel,
+    shareFindings: fingerprintInput.shareFindings,
+    shareCoaching: fingerprintInput.shareCoaching,
+  }
+  return { fingerprintInput, fingerprint: computeAcceptanceFingerprint(fingerprintInput), disclosure: buildDisclosure(disclosureInput) }
+}
+
+function acceptanceRecord(a: ReturnType<typeof buildAcceptance>, cadence: 'daily' | 'hourly', workMatching: boolean): AcceptanceRecord {
+  return { fingerprint: a.fingerprint, acceptedAt: new Date().toISOString(), cadence, disclosure: a.disclosure, attribution: workMatching, input: a.fingerprintInput }
+}
+
+/**
+ * Whether a scheduled run may accept a change itself: the team server admin chose install mode 'all' (the installer
+ * already enables everything and accepts on the person's behalf), this is that team enrollment, and auto sync is on.
+ */
+function autoAcceptAllowed(config: Config): boolean {
+  return config.authMode === 'enrollment' && config.installMode === 'all' && !!config.auto?.accepted && !config.auto.killed
+}
+
+/**
+ * Best effort: tells the team server this device's scheduled sync state (paused for acceptance, or running again) and
+ * remembers a reported pause, so the run that resumes can clear it. Never throws: a report must not stop a run.
+ */
+async function reportAutoSyncState(config: Config, discovery: CodeburnDiscoveryDoc, state: 'ok' | 'acceptance-required', changed: string[], at: string): Promise<void> {
+  try {
+    if (config.authMode !== 'enrollment') return
+    const credential = createCredentialStore().retrieve()
+    if (!credential) return
+    const sent = await reportDeviceStatus({ config, statusPath: discovery.status_path, credential, state, changed })
+    if (!sent || !config.auto) return
+    if (state === 'ok') delete config.auto.pauseReported
+    else config.auto.pauseReported = at
+    writeSyncConfig(config)
+  } catch { /* best effort */ }
+}
+
+/** autoAcceptAllowed, plus: never for a different destination or org, which no update should ever change. */
+function mayAutoAccept(config: Config, stored: FingerprintInput | undefined, current: FingerprintInput): boolean {
+  return autoAcceptAllowed(config) && !!stored && stored.destination === current.destination && stored.org === current.org
 }
 
 /**
@@ -304,6 +374,8 @@ export function registerSyncCommands(program: Command): void {
             ...(discovery.coaching_path ? { coachingPath: discovery.coaching_path } : {}),
             ...(discovery.org_name ? { orgName: discovery.org_name } : {}),
             ...(discovery.client_package ? { clientPackage: discovery.client_package } : {}),
+            ...(discovery.install_mode ? { installMode: discovery.install_mode } : {}),
+            ...(discovery.status_path ? { statusPath: discovery.status_path } : {}),
             ...clientPrefs,
           })
           const cfg = readSyncConfig()!
@@ -478,7 +550,7 @@ export function registerSyncCommands(program: Command): void {
       if (buildNotice) process.stderr.write(buildNotice)
       try {
         const pendingAcceptance = pendingAutoAcceptance(config, declaredSyncAttributes(await loadPlugins()))
-        if (pendingAcceptance) process.stderr.write(autoAcceptanceNotice(pendingAcceptance))
+        if (pendingAcceptance) process.stderr.write(autoAcceptanceNotice(pendingAcceptance, config))
       } catch { /* plugin load failures are reported by push */ }
     })
 
@@ -1047,7 +1119,7 @@ export function registerSyncCommands(program: Command): void {
           process.stderr.write(`  ${unsent.length - MAX_PER_PUSH} calls remaining (safety limit). Run \`codeburn sync push\` again.\n`)
         }
         const pendingAcceptance = pendingAutoAcceptance(config, pluginKeys)
-        if (pendingAcceptance) process.stderr.write(autoAcceptanceNotice(pendingAcceptance))
+        if (pendingAcceptance) process.stderr.write(autoAcceptanceNotice(pendingAcceptance, config))
         const buildNotice = teamBuildNotice(config)
         if (buildNotice) process.stderr.write(buildNotice)
 
@@ -1094,50 +1166,22 @@ export function registerSyncCommands(program: Command): void {
       try {
         const pluginLoads: PluginLoad[] = await loadPlugins()
         const pluginKeys = declaredSyncAttributes(pluginLoads)
-        const allKeys = outboundKeysFor(config, pluginKeys)
-
-        const fieldList = allKeys.map(key => {
-          const plugin = pluginKeys.get(key)
-          const disclosure = plugin?.disclosure ?? CORE_SYNC_FIELD_MEANINGS.get(key) ?? '(no description)'
-          return { key, disclosure }
-        })
-
         const workMatching = opts.attribution ?? previous?.attribution ?? false
-        const fingerprintInput = buildAcceptanceFingerprintInput(config, allKeys, workMatching, cadence)
-        const fingerprint = computeAcceptanceFingerprint(fingerprintInput)
-
-        const disclosureInput: DisclosureInput = {
-          destination: config.clientId,
-          destinationUrl: config.baseUrl,
-          cadence,
-          outboundFields: fieldList,
-          workMatching,
-          scopeSinceDays: 7,
-          detailLevel: fingerprintInput.detailLevel,
-          shareFindings: fingerprintInput.shareFindings,
-          shareCoaching: fingerprintInput.shareCoaching,
-        }
-
-        const disclosure = buildDisclosure(disclosureInput)
-        process.stdout.write(disclosure + '\n\n')
+        const acceptance = buildAcceptance(config, pluginKeys, workMatching, cadence)
+        const { fingerprint } = acceptance
+        process.stdout.write(acceptance.disclosure + '\n\n')
 
         if (!opts.accept) {
           process.stderr.write('Re-run with --accept to consent to exactly this.\n')
           process.exit(1)
         }
 
+        // Kept so the next scheduled run tells the team server the pause is over, even if it has nothing to push.
+        const pauseReported = config.auto?.pauseReported
         config.auto = {
-          accepted: {
-            fingerprint,
-            acceptedAt: new Date().toISOString(),
-            cadence,
-            disclosure,
-            attribution: workMatching,
-            input: fingerprintInput,
-          },
-          killed: false,
+          accepted: acceptanceRecord(acceptance, cadence, workMatching),
+          ...(pauseReported ? { pauseReported } : {}),
         }
-        delete config.auto.killed
         writeSyncConfig(config)
 
         try {
@@ -1218,6 +1262,8 @@ export function registerSyncCommands(program: Command): void {
 
       let currentMatches: boolean | undefined
       let changed: string[] = []
+      // What changed when scheduled runs are skipping pushes for it (not for a reduction-only change); null otherwise.
+      let paused: string[] | null = null
       const accepted = config?.auto?.accepted
 
       // Recompute fingerprint to check for changes
@@ -1233,6 +1279,7 @@ export function registerSyncCommands(program: Command): void {
           if (!currentMatches) {
             changed = detectFingerprintChanges(accepted.input, fingerprintInput)
           }
+          paused = pendingAutoAcceptance(config, pluginKeys)
         } catch {
           currentMatches = undefined
         }
@@ -1256,6 +1303,8 @@ export function registerSyncCommands(program: Command): void {
             if (!currentMatches) {
               result.changed = changed
             }
+            result.paused = paused !== null
+            if (paused && config) result.autoAccept = autoAcceptAllowed(config)
           }
         }
 
@@ -1287,6 +1336,7 @@ export function registerSyncCommands(program: Command): void {
         process.stdout.write('Current fingerprint: MATCHES\n')
       } else if (currentMatches === false) {
         process.stdout.write(`Current fingerprint: DIFFERS (${changed.join(', ')})\n`)
+        if (paused) process.stdout.write(autoAcceptanceNotice(paused, config))
       } else {
         process.stdout.write('Current fingerprint: unable to recompute\n')
       }
@@ -1328,7 +1378,7 @@ export function registerSyncCommands(program: Command): void {
         return
       }
 
-      const accepted = config.auto.accepted
+      let accepted = config.auto.accepted
 
       // Tasks created before the XML definition skip runs on battery and never catch up a missed start. Replace
       // them here so existing devices fix themselves; re-registering does not stop this running instance.
@@ -1381,13 +1431,27 @@ export function registerSyncCommands(program: Command): void {
 
         if (currentFingerprint !== accepted.fingerprint) {
           const changed = detectFingerprintChanges(accepted.input, fingerprintInput)
-          appendReceipt(buildReceipt(
-            at,
-            currentFingerprint,
-            { result: 'acceptance-required', changed }
-          ))
-          return
+          if (!mayAutoAccept(config, accepted.input, fingerprintInput)) {
+            appendReceipt(buildReceipt(
+              at,
+              currentFingerprint,
+              { result: 'acceptance-required', changed }
+            ))
+            // Nothing is pushed, so tell the team server why this device went quiet.
+            await reportAutoSyncState(config, discoveryDoc, 'acceptance-required', changed, at)
+            return
+          }
+          // The team server admin chose install mode 'all': accept exactly as `auto enable --accept` would, keeping
+          // the cadence and work-matching choice, and push in this same run.
+          const acceptance = buildAcceptance(config, pluginKeys, accepted.attribution, accepted.cadence)
+          accepted = acceptanceRecord(acceptance, accepted.cadence, accepted.attribution)
+          config.auto = { ...config.auto, accepted }
+          writeSyncConfig(config)
+          appendReceipt(buildReceipt(at, acceptance.fingerprint, { result: 'auto-accepted', changed }))
         }
+
+        // The pause this device reported is over; say so even when this run has nothing to push.
+        if (config.auto?.pauseReported) await reportAutoSyncState(config, discoveryDoc, 'ok', [], at)
 
         // Collect data - at least 7 days, back to the last successful automatic push when
         // that is longer (see autoSyncWindow). Sent-ledger prevents duplicates across runs,
