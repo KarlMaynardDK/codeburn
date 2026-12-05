@@ -14,7 +14,9 @@ export interface LedgerEntry {
   ts: string   // call timestamp (for pruning)
 }
 
-const SIX_MONTHS_MS = 180 * 24 * 60 * 60 * 1000
+/** Ledger entries for calls older than this are pruned, so a window reaching past it would resend them. */
+export const LEDGER_RETENTION_DAYS = 180
+const SIX_MONTHS_MS = LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000
 
 function ledgerCacheDir(): string {
   return getCodeburnCacheDir()

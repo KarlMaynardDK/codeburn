@@ -26,6 +26,7 @@ import {
 import { createCredentialStore } from './credentials.js'
 import { readSyncConfig, type SyncConfig, writeSyncConfig, deleteSyncConfig, updateLastSync, receiptsPath, readReceipts, appendReceipt } from './config.js'
 import { collectUnsentCalls, collectUnsentAttribution, sendBatches, sendAttributionBatches, batchCalls, splitByServerAge, spanAgeLimitDays, MAX_PER_PUSH, MAX_ATTRIBUTION_PER_PUSH, type PushResult } from './push.js'
+import { autoSyncWindow, lastAutoPushAt, truncationBacklogFrom } from './window.js'
 import { batchAttributionItems, wireProjectName, coreSyncAttributeKeys } from './otlp.js'
 import { loadPlugins, declaredSyncAttributes, currentCliVersion, type PluginLoad } from '../plugins/loader.js'
 import { collectPluginEnrichment } from '../plugins/exporter.js'
@@ -1388,14 +1389,21 @@ export function registerSyncCommands(program: Command): void {
           return
         }
 
-        // Collect data - 7 day window. Sent-ledger prevents duplicates across runs,
+        // Collect data - at least 7 days, back to the last successful automatic push when
+        // that is longer (see autoSyncWindow). Sent-ledger prevents duplicates across runs,
         // so daily/hourly rescans don't lose anything. Same pricing as `report` (see push).
         const { loadPricing } = await import('../models.js')
         await loadPricing()
         const { parseAllSessions } = await import('../parser.js')
-        const { getDateRange } = await import('../cli-date.js')
 
-        const range = getDateRange('week').range
+        const maxSpanAgeDays = spanAgeLimitDays(discoveryDoc, config.authMode)
+        const { range } = autoSyncWindow({
+          now: new Date(),
+          lastAutoPushAt: lastAutoPushAt(readReceipts()),
+          lastSync: config.lastSync,
+          backlogFrom: config.autoBacklogFrom,
+          maxSpanAgeDays,
+        })
         // No provider scope, so parseAllSessions applies the shared
         // aggregate-only rule: gateway daily aggregates are not pushed unless
         // the user opted in. The backend would double count them exactly the
@@ -1413,6 +1421,15 @@ export function registerSyncCommands(program: Command): void {
           : undefined
 
         const { unsent } = collectUnsentCalls(projects, Date.now(), { plans, ...personMembers() })
+
+        // Recorded before pushing: a push capped at MAX_PER_PUSH still writes a 'pushed' receipt,
+        // which moves the window's anchor forward past what it left unsent.
+        const backlogFrom = truncationBacklogFrom(splitByServerAge(unsent, maxSpanAgeDays).inWindow, MAX_PER_PUSH)
+        if (backlogFrom !== config.autoBacklogFrom) {
+          if (backlogFrom) config.autoBacklogFrom = backlogFrom
+          else delete config.autoBacklogFrom
+          writeSyncConfig(config)
+        }
 
         if (unsent.length === 0) {
           appendReceipt(buildReceipt(at, currentFingerprint, { result: 'pushed', spans: 0 }))

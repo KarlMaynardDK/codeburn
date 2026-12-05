@@ -125,7 +125,8 @@ export function buildDisclosure(input: DisclosureInput): string {
     ? 'full history (up to 6 months)'
     : input.scopeSinceDays === 0
       ? 'today only'
-      : `last ${input.scopeSinceDays} days`
+      // Display only: the fingerprint hashes scopeSinceDays, never this text.
+      : `last ${input.scopeSinceDays} days, plus any days missed since the last successful push (within the server's age limit)`
   const workMatchingText = input.workMatching
     ? 'on - session-to-commit links are sent'
     : 'off'

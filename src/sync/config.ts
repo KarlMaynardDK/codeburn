@@ -17,6 +17,8 @@ export interface SyncConfig {
   tracesPath: string
   issuer: string
   lastSync?: string
+  /** Oldest call a truncated automatic push may have left unsent; `sync auto run` keeps its window back to it. */
+  autoBacklogFrom?: string
   /** 'enrollment' = team server device credential; absent/'oidc' = OIDC refresh token. */
   authMode?: 'enrollment' | 'oidc'
   enrollPath?: string
@@ -72,6 +74,7 @@ export function readSyncConfig(): SyncConfig | null {
       tracesPath: typeof data.tracesPath === 'string' ? data.tracesPath : '/v1/traces',
       issuer: typeof data.issuer === 'string' ? data.issuer : '',
       lastSync: typeof data.lastSync === 'string' ? data.lastSync : undefined,
+      ...(typeof data.autoBacklogFrom === 'string' ? { autoBacklogFrom: data.autoBacklogFrom } : {}),
       ...(data.authMode === 'enrollment' || data.authMode === 'oidc' ? { authMode: data.authMode } : {}),
       ...(typeof data.enrollPath === 'string' ? { enrollPath: data.enrollPath } : {}),
       ...(Array.isArray(data.detailLevels)
