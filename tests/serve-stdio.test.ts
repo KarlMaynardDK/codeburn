@@ -116,7 +116,9 @@ describe('codeburn serve --stdio', () => {
 
     child = spawn(process.execPath, ['--import', 'tsx', join(__dirname, '..', 'src', 'cli.ts'), 'serve', '--stdio'], {
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...process.env },
+      // Hermetic: a reachable WSL distro adds \wsl$ probe roots, and a root that cannot be
+      // stat'ed (EPERM) makes the root watcher unhealthy, so no output memo ever hits.
+      env: { ...process.env, CODEBURN_WSL: 'off' },
     })
     child.stdout!.setEncoding('utf8')
     child.stdout!.on('data', (chunk: string) => {

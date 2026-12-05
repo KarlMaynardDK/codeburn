@@ -19,7 +19,7 @@ it('refreshes names after index creation, replacement and removal despite a resi
   ].map(entry => JSON.stringify(entry)).join('\n') + '\n')
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'serve', '--stdio'], {
     cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, CODEBURN_CACHE_DIR: join(home, 'cache') },
+    env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, CODEBURN_CACHE_DIR: join(home, 'cache'), CODEBURN_WSL: 'off' },
   })
   const exited = new Promise<void>(resolve => child.on('exit', () => resolve()))
   const lines = createInterface({ input: child.stdout })

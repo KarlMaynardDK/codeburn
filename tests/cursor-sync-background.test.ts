@@ -76,6 +76,8 @@ beforeEach(async () => {
     HOME: home,
     USERPROFILE: home,
     CODEBURN_CACHE_DIR: join(root, 'cache'),
+    // Hermetic: a reachable WSL distro adds unstat-able probe roots that disable serve's memo.
+    CODEBURN_WSL: 'off',
     FAKE_CURSOR_RELEASE: release,
     FAKE_CURSOR_CSV: join(root, 'usage.csv'),
   }

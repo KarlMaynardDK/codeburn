@@ -13,6 +13,10 @@ import { emptyCache, loadCache, saveCache, sessionCacheDir } from '../src/sessio
 
 const dirs: string[] = []
 
+// A live pid that is not ours. The tests used pid 1 (init), which only exists on POSIX;
+// on Windows process.kill(1, 0) throws ESRCH, so the holder looked dead and was taken over.
+const LIVE_PID = process.platform === 'win32' ? process.ppid : 1
+
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'cb-refresh-lock-'))
   dirs.push(dir)
@@ -64,7 +68,7 @@ describe('warm session-cache refresh lock', () => {
   it('reports completed-by-other after a clean release', async () => {
     const dir = await tempDir()
     const path = lockPath(dir)
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'holder', at: Date.now() }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'holder', at: Date.now() }))
     let polls = 0
     const result = await acquireCacheRefreshLock({
       cacheDir: dir,
@@ -81,7 +85,7 @@ describe('warm session-cache refresh lock', () => {
     const dir = await tempDir()
     const clock = fakeClock()
     const path = lockPath(dir)
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'holder', at: clock.wallNow() }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'holder', at: clock.wallNow() }))
     const now = new Date(clock.wallNow())
     await utimes(path, now, now)
 
@@ -149,7 +153,7 @@ describe('warm session-cache refresh lock', () => {
   it('does not take over a heartbeating owner', async () => {
     const dir = await tempDir()
     const path = lockPath(dir)
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'holder', at: Date.now() }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'holder', at: Date.now() }))
     const heartbeat = setInterval(() => {
       const now = new Date()
       void utimes(path, now, now)
@@ -170,7 +174,7 @@ describe('warm session-cache refresh lock', () => {
     const dir = await tempDir()
     const path = lockPath(dir)
     const clock = fakeClock()
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'holder', at: clock.wallNow() }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'holder', at: clock.wallNow() }))
     const beat = async (): Promise<void> => {
       const now = new Date(clock.wallNow())
       await utimes(path, now, now)
@@ -222,7 +226,7 @@ describe('warm session-cache refresh lock', () => {
     const dir = await tempDir()
     const path = lockPath(dir)
     // pid 1 always answers signal 0, so only the frozen mtime can explain it.
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'frozen', at: 1 }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'frozen', at: 1 }))
     await utimes(path, new Date(1), new Date(1))
     const clock = fakeClock(1_000_000)
 
@@ -243,7 +247,7 @@ describe('warm session-cache refresh lock', () => {
     const dir = await tempDir()
     const path = lockPath(dir)
     const clock = fakeClock()
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'frozen', at: clock.wallNow() }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'frozen', at: clock.wallNow() }))
     const now = new Date(clock.wallNow())
     await utimes(path, now, now)
 
@@ -306,7 +310,7 @@ describe('warm session-cache refresh lock', () => {
     const dir = await tempDir()
     const clock = fakeClock(100_000)
     const path = lockPath(dir)
-    await writeFile(path, JSON.stringify({ pid: 1, token: 'stale', at: 1 }))
+    await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'stale', at: 1 }))
     const old = new Date(1)
     await utimes(path, old, old)
 
@@ -321,7 +325,7 @@ describe('warm session-cache refresh lock', () => {
   it('reclaims an abandoned stale takeover guard', async () => {
     const dir = await tempDir()
     const clock = fakeClock(100_000)
-    await writeFile(lockPath(dir), JSON.stringify({ pid: 1, token: 'stale', at: 1 }))
+    await writeFile(lockPath(dir), JSON.stringify({ pid: LIVE_PID, token: 'stale', at: 1 }))
     await writeFile(join(dir, 'session-refresh.lock.takeover'), JSON.stringify({ pid: 2, token: 'stale-guard', at: 1 }))
     const old = new Date(1)
     await utimes(lockPath(dir), old, old)
@@ -501,7 +505,7 @@ describe('warm session-cache refresh lock: corrupt lock recovery', { retry: 6 },
       pollMs: 10,
       sleep: async ms => {
         if (++polls === 1) {
-          await writeFile(path, JSON.stringify({ pid: 1, token: 'holder', at: clock.wallNow() }))
+          await writeFile(path, JSON.stringify({ pid: LIVE_PID, token: 'holder', at: clock.wallNow() }))
           const t = new Date(clock.wallNow())
           await utimes(path, t, t)
         }
@@ -515,7 +519,7 @@ describe('warm session-cache refresh lock: corrupt lock recovery', { retry: 6 },
   it('treats a body truncated mid-heartbeat as contention, not corruption', async () => {
     const dir = await tempDir()
     const path = lockPath(dir)
-    const record = (): string => JSON.stringify({ pid: 1, token: 'holder', at: Date.now() })
+    const record = (): string => JSON.stringify({ pid: LIVE_PID, token: 'holder', at: Date.now() })
     await writeFile(path, record())
     // A real heartbeat rewrite exposes a zero-length body for an instant. The
     // waiter must keep polling and leave the live owner alone.
@@ -560,7 +564,8 @@ describe('warm session-cache refresh lock: corrupt lock recovery', { retry: 6 },
     await expect(stat(sidecar)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('still reports unavailable when the lock body cannot be read', async () => {
+  // POSIX only: chmod 000 cannot make a file unreadable to its owner on Windows.
+  it.skipIf(process.platform === 'win32')('still reports unavailable when the lock body cannot be read', async () => {
     if (process.getuid?.() === 0) return
     const dir = await tempDir()
     const path = lockPath(dir)

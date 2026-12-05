@@ -16,6 +16,14 @@ import type { QuotaProvider } from '../src/quota/types.js'
 const noFile = vi.fn(async () => null)
 const neverFetch = () => { throw new Error('the test must not reach the network') }
 
+// Keep the real machine's running WSL distros out of the Claude config/credential discovery.
+let previousWsl: string | undefined
+beforeAll(() => { previousWsl = process.env.CODEBURN_WSL; process.env.CODEBURN_WSL = 'off' })
+afterAll(() => {
+  if (previousWsl === undefined) delete process.env.CODEBURN_WSL
+  else process.env.CODEBURN_WSL = previousWsl
+})
+
 describe('Claude quota', () => {
   it('decodes the five-hour and weekly windows with the credential tier', () => {
     const quota = decodeClaudeUsage({

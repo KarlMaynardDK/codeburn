@@ -8,6 +8,7 @@ import { collectDoctorReport, renderDoctorTable } from '../src/doctor.js'
 import { createCodexProvider } from '../src/providers/codex.js'
 import { emptyCache } from '../src/session-cache.js'
 import { setHome } from './setup/home.js'
+import { setWslHomes } from '../src/wsl.js'
 
 function sessionMeta(sessionId: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -115,6 +116,7 @@ describe('Codex discover overlap-only nest filter', () => {
     const prevCodex = process.env.CODEX_HOME
     setHome(home)
     process.env.CODEX_HOME = nested
+    setWslHomes([])
     try {
       const provider = createCodexProvider()
       expect(names(await provider.discoverSessions())).toEqual(['rollout-buzz.jsonl'])
@@ -126,6 +128,7 @@ describe('Codex discover overlap-only nest filter', () => {
         join(nested, 'archived_sessions'),
       ])
     } finally {
+      setWslHomes(undefined)
       if (prevHome === undefined) setHome(undefined)
       else setHome(prevHome)
       if (prevCodex === undefined) delete process.env.CODEX_HOME

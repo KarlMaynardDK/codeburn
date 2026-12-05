@@ -132,8 +132,9 @@ describe('warm refresh child-process regression', () => {
 
   // #1117: the menubar/desktop watchdog kills a CLI child with SIGTERM first,
   // precisely so the holder can unlink its own lock instead of leaving one for
-  // every later spawn to wait out.
-  it('unlinks its own lock when the holder is SIGTERMed mid-transaction', async () => {
+  // every later spawn to wait out. POSIX only: on Windows child.kill('SIGTERM') is
+  // TerminateProcess, so the child's SIGTERM handler never runs.
+  it.skipIf(process.platform === 'win32')('unlinks its own lock when the holder is SIGTERMed mid-transaction', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cb-refresh-sigterm-'))
     roots.push(root)
     const cacheDir = join(root, 'cache')

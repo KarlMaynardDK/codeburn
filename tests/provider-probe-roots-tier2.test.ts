@@ -19,6 +19,7 @@ import { createDevinProvider } from '../src/providers/devin.js'
 import { createGeminiProvider, getGeminiTmpDir } from '../src/providers/gemini.js'
 import { createKiroProvider, getKiroAgentDirCandidates } from '../src/providers/kiro.js'
 import { createMistralVibeProvider, getMistralVibeSessionsDir } from '../src/providers/mistral-vibe.js'
+import { setWslHomes } from '../src/wsl.js'
 
 // #899 Tier 2, batch 1. probeRoots() must report the roots discovery actually
 // reads: a probe pointing somewhere discovery never looks is worse than none,
@@ -134,6 +135,7 @@ describe('probeRoots mirrors discovery resolution (Tier 2, batch 2)', () => {
   const originalVibeHome = process.env['VIBE_HOME']
 
   afterEach(() => {
+    setWslHomes(undefined)
     if (originalCodebuffDataDir === undefined) delete process.env['CODEBUFF_DATA_DIR']
     else process.env['CODEBUFF_DATA_DIR'] = originalCodebuffDataDir
     if (originalVibeHome === undefined) delete process.env['VIBE_HOME']
@@ -263,6 +265,7 @@ describe('probeRoots mirrors discovery resolution (Tier 2, batch 2)', () => {
   })
 
   it('mistral-vibe reports the same joined sessions dir discovery uses', async () => {
+    setWslHomes([])
     expect(await createMistralVibeProvider('/tmp/vibe-sessions').probeRoots!()).toEqual([
       { path: getMistralVibeSessionsDir('/tmp/vibe-sessions'), label: 'sessions' },
     ])
