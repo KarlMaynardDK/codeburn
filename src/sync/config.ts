@@ -43,6 +43,8 @@ export interface SyncConfig {
   installMode?: 'all' | 'manual'
   /** Where a paused scheduled run reports itself (team servers that support it). */
   statusPath?: string
+  /** The server's advertised span age limit (max_span_age_days) at last discovery; absent when it states none. */
+  maxSpanAgeDays?: number
   /** Team enrollments install the server's CLI build before a scheduled push. Default on; false turns it off. */
   autoUpdate?: boolean
   auto?: AutoSyncConfig
@@ -95,6 +97,7 @@ export function readSyncConfig(): SyncConfig | null {
       ...(typeof data.lastCoachingSent === 'string' ? { lastCoachingSent: data.lastCoachingSent } : {}),
       ...(data.installMode === 'all' || data.installMode === 'manual' ? { installMode: data.installMode } : {}),
       ...(typeof data.statusPath === 'string' && data.statusPath.startsWith('/') ? { statusPath: data.statusPath } : {}),
+      ...(typeof data.maxSpanAgeDays === 'number' && Number.isFinite(data.maxSpanAgeDays) && data.maxSpanAgeDays > 0 ? { maxSpanAgeDays: data.maxSpanAgeDays } : {}),
       ...(typeof data.autoUpdate === 'boolean' ? { autoUpdate: data.autoUpdate } : {}),
       auto: typeof data.auto === 'object' && data.auto ? (data.auto as AutoSyncConfig) : undefined,
     }

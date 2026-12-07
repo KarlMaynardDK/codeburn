@@ -211,6 +211,52 @@ describe('Disclosure', () => {
 
     const disclosure = buildDisclosure(input)
     expect(disclosure).toContain('last 7 days')
+    // No known limit: names the server's age limit instead of a number.
+    expect(disclosure).toContain("plus any days missed since the last successful push (within the server's age limit)")
+  })
+
+  it('states how far back the catch-up reaches when it is known', () => {
+    const base: DisclosureInput = {
+      destination: 'test-org',
+      destinationUrl: 'https://endpoint.example.com',
+      cadence: 'daily',
+      outboundFields: [],
+      workMatching: false,
+      scopeSinceDays: 7,
+    }
+    expect(buildDisclosure({ ...base, catchUpDays: 180 }))
+      .toContain('Scope: last 7 days, plus any days missed since the last successful push, up to 180 days back\n')
+    expect(buildDisclosure({ ...base, catchUpDays: 30 })).toContain('up to 30 days back')
+    // A limit inside the accepted week leaves nothing to catch up.
+    expect(buildDisclosure({ ...base, catchUpDays: 5 })).toContain('Scope: last 7 days\n')
+  })
+
+  it('says changes need acceptance again unless the team server accepts them for the person', () => {
+    const base: DisclosureInput = {
+      destination: 'test-org',
+      destinationUrl: 'https://endpoint.example.com',
+      cadence: 'daily',
+      outboundFields: [],
+      workMatching: false,
+      scopeSinceDays: 7,
+    }
+    for (const d of [buildDisclosure(base), buildDisclosure({ ...base, autoAccept: false })]) {
+      expect(d).toContain('Any change to what would be sent requires your acceptance again before an automatic push runs.')
+      expect(d).not.toContain('accept changes for you')
+    }
+    const auto = buildDisclosure({ ...base, autoAccept: true })
+    expect(auto).not.toContain('requires your acceptance again')
+    expect(auto).toContain("Your team server's admin has chosen to accept changes for you")
+    expect(auto).toContain('the next scheduled run accepts the new disclosure itself and keeps pushing')
+    expect(auto).toContain('or a sync setting you change')
+    expect(auto).toContain('A change of destination or organisation always requires your own acceptance.')
+    expect(auto).toContain('codeburn sync auto status')
+    expect(auto).toContain('codeburn sync auto disable')
+  })
+
+  it('leaves the fingerprint alone: disclosure-only inputs are not hashed', () => {
+    const input: FingerprintInput = { org: 'o', destination: 'https://d', outboundFields: ['ai.model'], workMatching: false, scopeSinceDays: 7, cadence: 'daily' }
+    expect(computeAcceptanceFingerprint({ ...input, autoAccept: true } as FingerprintInput)).toBe(computeAcceptanceFingerprint(input))
   })
 
   it('core field meanings map contains all core attribute keys', () => {

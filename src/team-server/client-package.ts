@@ -106,6 +106,14 @@ export const FETCH_AND_VERIFY_JS = 'const [u,f,h]=process.argv.slice(1);fetch(u)
   + '.catch(e=>{console.error("codeburn install: could not download the package: "+e.message);process.exit(1)})'
 
 /**
+ * What the installer says when a connected machine answers no to the consent question. In 'all' mode the client may
+ * still accept the new build's changes itself, but only for people whose acceptance allowed that. Plain text without
+ * quotes, so it is safe inside single quotes in sh and PowerShell.
+ */
+const NO_ANSWER_MANUAL = 'Nothing new is uploaded until you agree: automatic sync stays paused if this build sends something new.'
+const NO_ANSWER_ALL = 'Nothing is accepted now. This server accepts changes for you if you allowed that when you accepted automatic sync (codeburn sync auto status shows it): then the next scheduled sync accepts what this build sends and keeps pushing. Otherwise automatic sync stays paused if this build sends something new.'
+
+/**
  * `origin` must already be validated (scheme://safe-host[:port]); nothing else is interpolated.
  *
  * Both installers download the package to a temporary file, compare its sha256 with the one written into the script,
@@ -145,7 +153,7 @@ ${installMode === 'all' ? `      "$1" sync config all on </dev/null
       "$1" sync push --since all </dev/null || die 'codeburn sync push --since all failed. Run it again later.'
       ;;
     *)
-      printf '\\nNothing new is uploaded until you agree: automatic sync stays paused if this build sends something new.\\n'
+      printf '\\n%s\\n' '${installMode === 'all' ? NO_ANSWER_ALL : NO_ANSWER_MANUAL}'
       printf 'To agree later, run:\\n${REFRESH_COMMANDS.map(c => `  ${c}`).join('\\n')}\\n'
       ;;
   esac
@@ -326,7 +334,7 @@ ${installMode === 'all' ? `      & $Cb sync config all on
       if ($LASTEXITCODE -ne 0) { Fail 'codeburn sync push --since all failed. Run it again later.' }
     } else {
       Write-Host ''
-      Write-Host 'Nothing new is uploaded until you agree: automatic sync stays paused if this build sends something new.'
+      Write-Host '${installMode === 'all' ? NO_ANSWER_ALL : NO_ANSWER_MANUAL}'
       Write-Host 'To agree later, run:'
 ${REFRESH_COMMANDS.map(c => `      Write-Host '  ${c}'`).join('\n')}
     }

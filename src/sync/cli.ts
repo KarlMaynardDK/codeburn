@@ -26,7 +26,7 @@ import {
 import { createCredentialStore } from './credentials.js'
 import { readSyncConfig, type SyncConfig, writeSyncConfig, deleteSyncConfig, updateLastSync, receiptsPath, readReceipts, appendReceipt } from './config.js'
 import { collectUnsentCalls, collectUnsentAttribution, sendBatches, sendAttributionBatches, batchCalls, splitByServerAge, spanAgeLimitDays, MAX_PER_PUSH, MAX_ATTRIBUTION_PER_PUSH, type PushResult } from './push.js'
-import { autoSyncWindow, lastAutoPushAt, truncationBacklogFrom } from './window.js'
+import { autoSyncWindow, autoCatchUpLimitDays, lastAutoPushAt, truncationBacklogFrom } from './window.js'
 import { batchAttributionItems, wireProjectName, coreSyncAttributeKeys } from './otlp.js'
 import { loadPlugins, declaredSyncAttributes, currentCliVersion, type PluginLoad } from '../plugins/loader.js'
 import { collectPluginEnrichment } from '../plugins/exporter.js'
@@ -108,11 +108,14 @@ function refreshServerCapabilities(config: Config, discovery: CodeburnDiscoveryD
     && JSON.stringify(config.clientPackage ?? null) === JSON.stringify(discovery.client_package ?? null)
     && config.installMode === discovery.install_mode
     && config.statusPath === discovery.status_path
+    && config.maxSpanAgeDays === discovery.max_span_age_days
   if (same) return
   if (discovery.install_mode) config.installMode = discovery.install_mode
   else delete config.installMode
   if (discovery.status_path) config.statusPath = discovery.status_path
   else delete config.statusPath
+  if (discovery.max_span_age_days) config.maxSpanAgeDays = discovery.max_span_age_days
+  else delete config.maxSpanAgeDays
   if (discovery.client_package) config.clientPackage = discovery.client_package
   else delete config.clientPackage
   config.detailLevels = discovery.detail_levels
@@ -230,11 +233,18 @@ function autoAcceptanceNotice(changed: string[], config?: Config): string {
   return `Automatic sync is paused: what it would send changed (${changed.join(', ')}). Scheduled runs push nothing until you review and accept with: codeburn sync auto enable --accept\n`
 }
 
+/** Whether the team server accepts changes for the person: an enrollment whose server is in install mode 'all'. */
+function serverAcceptsForPerson(config: Config): boolean {
+  return config.authMode === 'enrollment' && config.installMode === 'all'
+}
+
 /**
  * The fingerprint, its input and the disclosure text that accepting automatic sync for this config means. Shared by
  * `auto enable` and the re-acceptance a scheduled run makes when the team server allows it, so both store the same.
+ * The catch-up reach comes from the server's span age limit as last discovered (refreshServerCapabilities keeps it
+ * current), the same input `sync auto run` gives autoSyncWindow.
  */
-function buildAcceptance(config: Config, pluginKeys: ReturnType<typeof declaredSyncAttributes>, workMatching: boolean, cadence: 'daily' | 'hourly'): { fingerprintInput: FingerprintInput; fingerprint: string; disclosure: string } {
+function buildAcceptance(config: Config, pluginKeys: ReturnType<typeof declaredSyncAttributes>, workMatching: boolean, cadence: 'daily' | 'hourly'): { fingerprintInput: FingerprintInput; fingerprint: string; disclosure: string; autoAccept: boolean } {
   const allKeys = outboundKeysFor(config, pluginKeys)
   const outboundFields = allKeys.map(key => ({
     key,
@@ -251,20 +261,30 @@ function buildAcceptance(config: Config, pluginKeys: ReturnType<typeof declaredS
     detailLevel: fingerprintInput.detailLevel,
     shareFindings: fingerprintInput.shareFindings,
     shareCoaching: fingerprintInput.shareCoaching,
+    catchUpDays: autoCatchUpLimitDays(spanAgeLimitDays(config.maxSpanAgeDays ? { max_span_age_days: config.maxSpanAgeDays } : undefined, config.authMode)),
+    autoAccept: serverAcceptsForPerson(config),
   }
-  return { fingerprintInput, fingerprint: computeAcceptanceFingerprint(fingerprintInput), disclosure: buildDisclosure(disclosureInput) }
+  return {
+    fingerprintInput,
+    fingerprint: computeAcceptanceFingerprint(fingerprintInput),
+    disclosure: buildDisclosure(disclosureInput),
+    autoAccept: disclosureInput.autoAccept === true,
+  }
 }
 
 function acceptanceRecord(a: ReturnType<typeof buildAcceptance>, cadence: 'daily' | 'hourly', workMatching: boolean): AcceptanceRecord {
-  return { fingerprint: a.fingerprint, acceptedAt: new Date().toISOString(), cadence, disclosure: a.disclosure, attribution: workMatching, input: a.fingerprintInput }
+  return { fingerprint: a.fingerprint, acceptedAt: new Date().toISOString(), cadence, disclosure: a.disclosure, attribution: workMatching, input: a.fingerprintInput, autoAccept: a.autoAccept }
 }
 
 /**
  * Whether a scheduled run may accept a change itself: the team server admin chose install mode 'all' (the installer
- * already enables everything and accepts on the person's behalf), this is that team enrollment, and auto sync is on.
+ * already enables everything and accepts on the person's behalf), this is that team enrollment, auto sync is on, and
+ * the person was told so when they accepted. A record accepted while the server was not in 'all' mode (autoAccept
+ * false) promised that changes need their acceptance, so it keeps pausing even after the admin switches to 'all';
+ * records from before the flag existed (absent) follow the server's setting.
  */
 function autoAcceptAllowed(config: Config): boolean {
-  return config.authMode === 'enrollment' && config.installMode === 'all' && !!config.auto?.accepted && !config.auto.killed
+  return serverAcceptsForPerson(config) && !!config.auto?.accepted && !config.auto.killed && config.auto.accepted.autoAccept !== false
 }
 
 /**
@@ -376,6 +396,7 @@ export function registerSyncCommands(program: Command): void {
             ...(discovery.client_package ? { clientPackage: discovery.client_package } : {}),
             ...(discovery.install_mode ? { installMode: discovery.install_mode } : {}),
             ...(discovery.status_path ? { statusPath: discovery.status_path } : {}),
+            ...(discovery.max_span_age_days ? { maxSpanAgeDays: discovery.max_span_age_days } : {}),
             ...clientPrefs,
           })
           const cfg = readSyncConfig()!
@@ -496,6 +517,7 @@ export function registerSyncCommands(program: Command): void {
           detailLevels: discovery.detail_levels,
           ...(discovery.findings_path ? { findingsPath: discovery.findings_path } : {}),
           ...(discovery.coaching_path ? { coachingPath: discovery.coaching_path } : {}),
+          ...(discovery.max_span_age_days ? { maxSpanAgeDays: discovery.max_span_age_days } : {}),
           ...clientPrefs,
         })
 
@@ -1297,6 +1319,7 @@ export function registerSyncCommands(program: Command): void {
             acceptedAt: accepted.acceptedAt,
             cadence: accepted.cadence,
             attribution: accepted.attribution,
+            ...(typeof accepted.autoAccept === 'boolean' ? { autoAccept: accepted.autoAccept } : {}),
           }
           if (currentMatches !== undefined) {
             result.currentMatches = currentMatches
@@ -1331,6 +1354,11 @@ export function registerSyncCommands(program: Command): void {
       process.stdout.write(`Accepted fingerprint: ${acceptedRecord.fingerprint}\n`)
       process.stdout.write(`Accepted at: ${acceptedRecord.acceptedAt}\n`)
       process.stdout.write(`Cadence: ${acceptedRecord.cadence}\n`)
+      if (serverAcceptsForPerson(config)) {
+        process.stdout.write(acceptedRecord.autoAccept === false
+          ? 'Changes accepted by your team server: no (you accepted before it was set to; to allow it: codeburn sync auto enable --accept)\n'
+          : 'Changes accepted by your team server: yes (scheduled runs accept a change in what is sent themselves)\n')
+      }
 
       if (currentMatches === true) {
         process.stdout.write('Current fingerprint: MATCHES\n')

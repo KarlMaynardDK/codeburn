@@ -26,8 +26,10 @@ build" and runs `npm uninstall -g codeburn` first. It then downloads `https://co
 against the sha256 written into the script (stopping with "the downloaded package does not match its checksum" and
 installing nothing if they differ), runs `npm install -g` on that verified file,
 then `codeburn sync setup <server> --token <token>` (this shows what will be sent) and `codeburn sync auto enable`.
-The installer never passes an accept flag: `auto enable` prints its disclosure and stops until you run
-`codeburn sync auto enable --accept` yourself. Without `--token` it only installs the CLI. Add `--detail sessions`
+With the default `install_mode: manual` the installer never passes an accept flag: `auto enable` prints its
+disclosure and stops until you run `codeburn sync auto enable --accept` yourself. With `install_mode: all` it turns on
+everything the server accepts and accepts on the person's behalf (see [server.md](server.md)); the disclosure it
+prints then says the team server accepts later changes for them. Without `--token` it only installs the CLI. Add `--detail sessions`
 (`-Detail sessions`) to request session-level detail, if the server allows it.
 
 Prefer to read before running? Download the script (`curl -fsSL .../install.sh -o install.sh`), inspect it, then
@@ -70,11 +72,17 @@ calls it already has instead of counting them twice. Re-sent calls do count agai
 (`ingest_spans_per_day` in [server.md](server.md)); a device that runs out is told to wait and finishes on later
 pushes, and restarting the server refills every allowance if a whole team re-sends at once. Anything else, including no answer when there is no terminal
 (for example under a deployment tool), counts as **no**: nothing is accepted, automatic sync stays paused if the build
-sends new fields, and the installer prints those three commands to run later. A paused device tells the server, so
+sends new fields, and the installer prints those three commands to run later. With `install_mode: all` a **no** only
+skips the re-send: if the person accepted automatic sync while the server was set to `all`, their next scheduled run
+accepts the new fields itself, and the installer says so. A paused device tells the server, so
 the viewer marks it **sync paused** until the person accepts (see [Paused devices](server.md#paused-devices)).
 
 Devices that update themselves on schedule never see this prompt. With `install_mode: all` their next scheduled run
-accepts the new fields itself and keeps pushing; with `manual` it pauses and shows as paused in the viewer.
+accepts the new fields itself and keeps pushing; with `manual` it pauses and shows as paused in the viewer. The
+automatic-sync disclosure tells the person which applies when they accept: under `all` it says the team server accepts
+changes for them (a different destination or organisation still needs them), otherwise that any change needs their
+acceptance again. That promise is kept: someone who accepted before the server was switched to `all` still pauses and
+shows as paused until they accept again; from that acceptance on, changes are accepted for them.
 
 ## Endpoints
 

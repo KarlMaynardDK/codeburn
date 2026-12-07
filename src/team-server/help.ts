@@ -87,6 +87,11 @@ export function helpPage(origin: string, config: TeamServerConfig, opts: { insta
   const steps = postSetupSteps(config)
   const stepList = `<ol class="steps">${steps.map(s => `<li><strong>${esc(s.title)}</strong>${s.note ? `<div class="muted">${esc(s.note)}</div>` : ''}${code(s.commands)}</li>`).join('')}</ol>`
   const lines = installerLines(origin, '<token>')
+  // What a change to what is sent does to automatic sync. In 'all' mode the client accepts it itself, but only for
+  // people who accepted while the server was set that way: their disclosure said so.
+  const changeNote = config.install_mode === 'all'
+    ? 'This server accepts such changes for you: if you accepted automatic sync while it was set to do so (the disclosure says so), the next scheduled run accepts the change itself and keeps pushing. Otherwise automatic sync pauses until you run <code>codeburn sync auto enable --accept</code>, which from then on lets the server accept changes for you. A different destination or organisation always needs you.'
+    : 'Automatic sync then pauses until you run <code>codeburn sync auto enable --accept</code>.'
 
   const sent: string[] = [
     '<li><strong>Usage totals (always).</strong> Per day: tokens, cost, request counts, model, provider, project folder name, task type, and the names of MCP tools, skills and subagents used. No session grouping and times are rounded to the hour.</li>',
@@ -122,7 +127,7 @@ ${stepList}
 
 <h2 id="change">Change what is sent</h2>
 ${code(['codeburn sync config detail summary          # or: sessions', 'codeburn sync config findings off', 'codeburn sync config coaching off', 'codeburn sync push --dry-run               # show what would be sent'])}
-<p>Sending less takes effect straight away. Sending more pauses automatic sync until you accept it again with <code>codeburn sync auto enable --accept</code>.</p>
+<p>Sending less takes effect straight away. Sending more changes what you accepted. ${changeNote}</p>
 
 <h2 id="check">Check it works</h2>
 ${code(['codeburn sync status          # endpoint, auth, what is sent, last push', 'codeburn sync auto status     # schedule and recent runs'])}
@@ -135,7 +140,7 @@ ${opts.installers ? `<p>Or run the installer again, without a token:</p>${code(i
 <p>On a connected machine it asks <em>Do you consent to uploading your AI usage data to the ${esc(teamLabel(config.org_name, origin))} team server?</em> Yes accepts what the new build sends and re-sends your history, so the team's numbers are rebuilt with any new fields:</p>
 ${code([...REFRESH_COMMANDS])}
 <p>No (or no terminal to answer in) changes nothing: run those three commands yourself when you are ready.</p>` : ''}
-<p>A new build can change what is sent; if so automatic sync pauses until you run <code>codeburn sync auto enable --accept</code>.</p>
+<p>A new build can change what is sent. ${changeNote}</p>
 
 <h2 id="another">Another machine</h2>
 <p>Each machine needs its own token. ${opts.registration ? 'Use <em>Set up another machine</em> in the dashboard header (any unused token stops working), then' : 'Ask your admin for a new token, then'} run the install command on that machine and work through <a href="#finish">Finish setup</a>. Your usage from all machines is combined under you.</p>

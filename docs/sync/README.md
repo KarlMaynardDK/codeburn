@@ -219,12 +219,25 @@ on Windows. On Windows it runs on battery, catches up after sleep or shutdown (a
 runs without opening a window. A task created by an older version is replaced with these settings by its next
 run on this version; `codeburn sync auto enable --accept` replaces it right away.
 
+Each scheduled run sends the last 7 days, plus any days missed since the last successful automatic push (a device
+that was off or paused for longer catches up). The catch-up reaches back no further than the server's age limit
+(`max_span_age_days` in its discovery document; 183 days for a team server that states none) or the 180 days the
+client remembers what it sent, whichever is shorter. The disclosure's `Scope:` line states that number for your
+destination, for example `last 7 days, plus any days missed since the last successful push, up to 180 days back`.
+
 Your acceptance is a fingerprint of what will be sent and where. A scheduled run pushes only while that still
 matches. A change that would send **more** pauses automatic sync until you run `codeburn sync auto enable --accept`
 again. That includes a new destination, a higher detail level, findings sharing turned on, work matching, or new
 fields. Sending less (a lower detail level, findings off) needs no new acceptance. While paused,
 `codeburn sync push` and `codeburn sync status` say so, and `sync auto status` lists what changed. Manual
 `codeburn sync push` is never blocked.
+
+A team server whose admin set `install_mode: all` accepts such changes for you: the disclosure then says so
+instead of "Any change to what would be sent requires your acceptance again", and the next scheduled run accepts the
+new disclosure itself and keeps pushing. A different destination or organisation always needs you. This applies only
+to an acceptance made while the server was set that way (the acceptance records it): if you accepted before the admin
+switched to `all`, a change still pauses automatic sync until you accept again, and accepting then lets the server
+accept later changes for you. `codeburn sync auto status` shows `Changes accepted by your team server: yes` or `no`.
 
 - Running `codeburn sync setup` replaces your configuration and drops the acceptance; setup reminds you when it does.
 - Upgrading codeburn doesn't, as long as what you send is unchanged. OIDC setups from before team servers keep their

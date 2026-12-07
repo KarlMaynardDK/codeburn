@@ -31,6 +31,14 @@ export interface AutoWindowInput {
   maxSpanAgeDays?: number
 }
 
+/**
+ * How many days back an automatic run's catch-up can reach: the server's span age limit or the ledger's retention,
+ * whichever is shorter. The consent disclosure states this same number.
+ */
+export function autoCatchUpLimitDays(maxSpanAgeDays: number | undefined): number {
+  return Math.min(maxSpanAgeDays ?? Infinity, LEDGER_RETENTION_DAYS)
+}
+
 function parseTime(raw: string | undefined): number | null {
   if (!raw) return null
   const ts = Date.parse(raw)
@@ -70,7 +78,7 @@ export function autoSyncWindow(input: AutoWindowInput): { range: DateRange; catc
   const backlog = parseTime(input.backlogFrom)
   if (backlog !== null) earliest = Math.min(earliest, startOfLocalDay(Math.min(backlog, nowMs)).getTime())
 
-  const limitDays = Math.min(input.maxSpanAgeDays ?? Infinity, LEDGER_RETENTION_DAYS)
+  const limitDays = autoCatchUpLimitDays(input.maxSpanAgeDays)
   const limitStart = nowMs - limitDays * DAY_MS
   const startMs = Math.min(floor.getTime(), Math.max(earliest, limitStart))
   return { range: { start: new Date(startMs), end }, catchUp: startMs < floor.getTime() }

@@ -117,16 +117,32 @@ export interface DisclosureInput {
   detailLevel?: 'summary' | 'sessions'
   shareFindings?: boolean
   shareCoaching?: boolean
+  /**
+   * How many days back a run's catch-up can reach for this destination (autoCatchUpLimitDays). Absent: not known,
+   * so the scope names the server's age limit instead of a number.
+   */
+  catchUpDays?: number
+  /**
+   * Whether the team server accepts changes for the person (install_mode 'all' on an enrollment): scheduled runs
+   * then accept a changed disclosure themselves. Display only, like the rest of this text.
+   */
+  autoAccept?: boolean
+}
+
+function scopeTextFor(scopeSinceDays: number | null, catchUpDays: number | undefined): string {
+  if (scopeSinceDays === null) return 'full history (up to 6 months)'
+  if (scopeSinceDays === 0) return 'today only'
+  // Display only: the fingerprint hashes scopeSinceDays, never this text.
+  if (catchUpDays === undefined) {
+    return `last ${scopeSinceDays} days, plus any days missed since the last successful push (within the server's age limit)`
+  }
+  if (catchUpDays <= scopeSinceDays) return `last ${scopeSinceDays} days`
+  return `last ${scopeSinceDays} days, plus any days missed since the last successful push, up to ${catchUpDays} days back`
 }
 
 export function buildDisclosure(input: DisclosureInput): string {
   const cadenceText = input.cadence === 'daily' ? 'once per day' : 'once per hour'
-  const scopeText = input.scopeSinceDays === null
-    ? 'full history (up to 6 months)'
-    : input.scopeSinceDays === 0
-      ? 'today only'
-      // Display only: the fingerprint hashes scopeSinceDays, never this text.
-      : `last ${input.scopeSinceDays} days, plus any days missed since the last successful push (within the server's age limit)`
+  const scopeText = scopeTextFor(input.scopeSinceDays, input.catchUpDays)
   const workMatchingText = input.workMatching
     ? 'on - session-to-commit links are sent'
     : 'off'
@@ -169,7 +185,15 @@ export function buildDisclosure(input: DisclosureInput): string {
     '  provider configuration files',
     '',
     'You can stop automatic sync at any time with: codeburn sync auto disable',
-    'Any change to what would be sent requires your acceptance again before an automatic push runs.',
+    ...(input.autoAccept
+      ? [
+        'Your team server\'s admin has chosen to accept changes for you: when what would be sent changes (after an update',
+        'or a sync setting you change), the next scheduled run accepts the new disclosure itself and keeps pushing.',
+        'A change of destination or organisation always requires your own acceptance.',
+        'To see what is accepted and what changed: codeburn sync auto status',
+        'To see the current disclosure: codeburn sync auto enable (without --accept)',
+      ]
+      : ['Any change to what would be sent requires your acceptance again before an automatic push runs.']),
   ].join('\n')
 }
 
@@ -180,6 +204,12 @@ export interface AcceptanceRecord {
   disclosure: string
   attribution: boolean
   input?: FingerprintInput
+  /**
+   * Whether this was accepted under the disclosure saying the team server accepts changes for the person. A
+   * scheduled run accepts a change itself only when this is not false. Absent (records from before it existed):
+   * allowed, as the 'all' installer accepted those on the person's behalf. Not part of the fingerprint.
+   */
+  autoAccept?: boolean
 }
 
 export interface AutoSyncConfig {

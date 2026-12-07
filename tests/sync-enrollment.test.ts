@@ -40,6 +40,7 @@ interface Fake {
   statusPath: string | undefined
   statuses: Array<{ auth: string | undefined; version: string | undefined; body: any }>
   statusFails: boolean
+  maxSpanAgeDays: number | undefined
 }
 
 let fake: Fake
@@ -63,6 +64,7 @@ async function startFake(): Promise<Fake> {
           version: 1, auth: 'enrollment', enroll_path: '/v1/enroll', traces_path: '/v1/traces',
           max_batch_size: 1000, detail_levels: f.detailLevels, findings_path: f.findingsPath, org_name: 'Acme',
           revoke_path: f.revokePath, client_package: f.clientPackage, install_mode: f.installMode, status_path: f.statusPath,
+          max_span_age_days: f.maxSpanAgeDays,
         })
       }
       if (f.statusPath && req.url === f.statusPath && req.method === 'POST') {
@@ -154,6 +156,7 @@ beforeEach(async () => {
   fake.statusPath = undefined
   fake.statuses.length = 0
   fake.statusFails = false
+  fake.maxSpanAgeDays = undefined
   parseAllSessionsMock.mockResolvedValue([project()])
   vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
@@ -417,6 +420,85 @@ describe('sync auto run after an update adds a field', () => {
     const { readReceipts } = await import('../src/sync/config.js')
     expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required' })
     expect(fake.traces).toHaveLength(0)
+  })
+
+  it("records whether the acceptance was made under the auto-accept disclosure, and tells the person", async () => {
+    fake.installMode = 'all'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    const out = vi.mocked(process.stdout.write)
+    out.mockClear()
+    await run('auto', 'enable', '--accept')
+    const printed = out.mock.calls.map(c => String(c[0])).join('')
+    expect(printed).toContain("Your team server's admin has chosen to accept changes for you")
+    expect(printed).toContain('up to 180 days back')
+    expect(printed).not.toContain('requires your acceptance again')
+    const { readSyncConfig } = await import('../src/sync/config.js')
+    expect(readSyncConfig()!.auto!.accepted!.autoAccept).toBe(true)
+    expect(readSyncConfig()!.auto!.accepted!.disclosure).toContain('accept changes for you')
+  })
+
+  it("states the catch-up reach from the server's advertised age limit, cached at setup and kept current", async () => {
+    fake.maxSpanAgeDays = 30
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    const { readSyncConfig } = await import('../src/sync/config.js')
+    expect(readSyncConfig()!.maxSpanAgeDays).toBe(30)
+    await run('auto', 'enable', '--accept')
+    expect(readSyncConfig()!.auto!.accepted!.disclosure).toContain('plus any days missed since the last successful push, up to 30 days back')
+    expect(readSyncConfig()!.auto!.accepted!.autoAccept).toBe(false)
+    fake.maxSpanAgeDays = 90
+    await run('auto', 'run')
+    expect(readSyncConfig()!.maxSpanAgeDays).toBe(90)
+  })
+
+  it("does not auto-accept for someone who accepted before the server switched to 'all': pauses and reports", async () => {
+    fake.installMode = 'manual'
+    fake.statusPath = '/v1/device/status'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    const { readReceipts, readSyncConfig } = await import('../src/sync/config.js')
+    expect(readSyncConfig()!.auto!.accepted!.autoAccept).toBe(false)
+    expect(readSyncConfig()!.auto!.accepted!.disclosure).toContain('requires your acceptance again')
+    await acceptanceWithoutNewField()
+    fake.installMode = 'all'
+    await run('auto', 'run')
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'acceptance-required', changed })
+    expect(fake.traces).toHaveLength(0)
+    expect(fake.statuses.at(-1)!.body).toEqual({ state: 'acceptance-required', changed })
+
+    // auto status says it is paused, not that the server will accept for them.
+    const out = vi.mocked(process.stdout.write)
+    out.mockClear()
+    await run('auto', 'status')
+    const status = out.mock.calls.map(c => String(c[0])).join('')
+    expect(status).toContain('Automatic sync is paused')
+    expect(status).not.toContain('accepts such changes for you')
+    expect(status).toContain('Changes accepted by your team server: no')
+    out.mockClear()
+    await run('auto', 'status', '--json')
+    expect(JSON.parse(out.mock.calls.map(c => String(c[0])).join(''))).toMatchObject({ paused: true, autoAccept: false, accepted: { autoAccept: false } })
+
+    // Accepting again while the server is in 'all' mode is accepting the auto-accept disclosure.
+    await run('auto', 'enable', '--accept')
+    expect(readSyncConfig()!.auto!.accepted!.autoAccept).toBe(true)
+    await acceptanceWithoutNewField()
+    await run('auto', 'run')
+    expect(readReceipts().at(-2)).toMatchObject({ result: 'auto-accepted', changed })
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'pushed' })
+  })
+
+  it("keeps auto-accepting for a legacy acceptance without the flag, and the new record stores true", async () => {
+    fake.installMode = 'all'
+    await run('setup', fake.baseUrl, '--token', 'cbe_good')
+    await run('auto', 'enable', '--accept')
+    await acceptanceWithoutNewField()
+    const { readReceipts, readSyncConfig, writeSyncConfig } = await import('../src/sync/config.js')
+    const cfg = readSyncConfig()!
+    delete cfg.auto!.accepted!.autoAccept
+    writeSyncConfig(cfg)
+    await run('auto', 'run')
+    expect(readReceipts().at(-2)).toMatchObject({ result: 'auto-accepted', changed })
+    expect(readReceipts().at(-1)).toMatchObject({ result: 'pushed' })
+    expect(readSyncConfig()!.auto!.accepted!.autoAccept).toBe(true)
   })
 
   it("pauses in 'manual' mode, tells the server without sending usage, and clears it once accepted", async () => {

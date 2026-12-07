@@ -123,9 +123,15 @@ describe('client package distribution', () => {
       expect(ps1).toContain("$TeamLabel = 'Acme Platform'")
       expect(ps1).toContain('Read-Host "Do you consent to uploading your AI usage data to the $TeamLabel team server? [y/N]"')
       expect(ps1).toContain('-not [Console]::IsInputRedirected')
-      const psYes = ps1.slice(ps1.indexOf("if ($Answer -match"), ps1.indexOf('Nothing new is uploaded'))
+      const psYes = ps1.slice(ps1.indexOf("if ($Answer -match"), ps1.indexOf("Write-Host 'To agree later, run:'"))
       expect(psYes.indexOf('sync auto enable --accept')).toBeLessThan(psYes.indexOf('sync reset --confirm'))
       expect(psYes.indexOf('sync reset --confirm')).toBeLessThan(psYes.indexOf('sync push --since all'))
+
+      // Answering no: in 'all' mode the client may still accept the change itself, for people who allowed that.
+      for (const script of [sh, ps1]) {
+        expect(script.includes('This server accepts changes for you if you allowed that')).toBe(mode === 'all')
+        expect(script.includes('Nothing new is uploaded until you agree')).toBe(mode === 'manual')
+      }
     }
   })
 
