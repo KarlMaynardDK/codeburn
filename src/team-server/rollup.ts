@@ -244,6 +244,58 @@ export async function sessions(store: Store, f: Filters) {
   })
 }
 
+/**
+ * One project in depth: totals, daily trend, models (with category split), people, MCP/skill/subagent names and,
+ * when session detail is accepted, its recent sessions with the models each used. `f.project` is forced to `name`.
+ * Returns null when the project has no usage in the window, so the route can answer 404.
+ */
+export async function projectDetail(store: Store, name: string, f: Filters, opts: { sessionDetail: boolean }) {
+  const pf: Filters = { ...f, project: name }
+  const t = await totals(store, pf)
+  if (t.calls === 0 && t.cost === 0) return null
+  const w = where(pf)
+  const [d, byModel, byCategory, byProvider, matrix, who, toolRows, sess] = await Promise.all([
+    daily(store, pf),
+    breakdown(store, pf, 'du.model', true), breakdown(store, pf, 'du.category', true), breakdown(store, pf, 'du.provider', true),
+    store.all(`SELECT du.model AS model, du.category AS category, SUM(du.cost_usd) AS cost, ${TOKENS} AS tokens, SUM(du.calls) AS calls ${FROM} WHERE ${w.sql} GROUP BY du.model, du.category ORDER BY cost DESC, model, category`, w.params),
+    people(store, pf),
+    tools(store, pf),
+    opts.sessionDetail ? sessions(store, pf) : Promise.resolve(null),
+  ])
+  const models = sess ? await sessionModels(store, sess.map(s => s.trace_id as string)) : null
+  return {
+    project: name,
+    totals: t,
+    daily: d,
+    by_model: byModel,
+    model_matrix: matrix.map(r => ({ model: r.model, category: r.category, cost: n(r.cost), tokens: n(r.tokens), calls: n(r.calls) })),
+    by_category: byCategory,
+    by_provider: byProvider,
+    people: who.filter(p => p.cost > 0 || p.calls > 0).map(p => ({ id: p.id, name: p.name, team: p.team, kind: p.kind, cost: p.cost, calls: p.calls, top_model: p.top_model })),
+    tools: toolRows,
+    // Only present when the server accepts session detail; each session lists the models it used, costliest first.
+    ...(sess ? { sessions: sess.map(s => ({ ...s, models: models!.get(String(s.trace_id)) ?? [] })) } : {}),
+  }
+}
+
+/** Models per session trace, from the session-level spans. Keyed by trace id; each list is costliest first. */
+async function sessionModels(store: Store, traceIds: string[]): Promise<Map<string, Array<{ model: string; cost: number; calls: number }>>> {
+  const out = new Map<string, Array<{ model: string; cost: number; calls: number }>>()
+  const ids = [...new Set(traceIds)]
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200)
+    const rows = await store.all(
+      `SELECT trace_id, model, SUM(cost_usd) AS cost, COUNT(*) AS calls FROM spans
+       WHERE detail_level = 'sessions' AND trace_id IN (${chunk.map(() => '?').join(',')}) GROUP BY trace_id, model ORDER BY cost DESC, model`, chunk)
+    for (const r of rows) {
+      const k = String(r.trace_id)
+      if (!out.has(k)) out.set(k, [])
+      out.get(k)!.push({ model: String(r.model), cost: n(r.cost), calls: n(r.calls) })
+    }
+  }
+  return out
+}
+
 const EMPTY_SESSION_STATS = { input: 0, output: 0, cache_read: 0, cache_write: 0, edit_turns: 0, one_shot_turns: 0 }
 
 /**

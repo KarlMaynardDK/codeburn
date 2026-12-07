@@ -10,7 +10,7 @@ import { Overview } from './pages/Overview'
 import { Outcomes } from './pages/Outcomes'
 import { People, PersonDetail } from './pages/People'
 import { Models } from './pages/Models'
-import { Projects } from './pages/Projects'
+import { ProjectDetail, Projects } from './pages/Projects'
 import { Tools } from './pages/Tools'
 import { Work } from './pages/Work'
 import { Sessions } from './pages/Sessions'
@@ -298,7 +298,12 @@ function Shell({ meta, onLogout }: { meta: Meta; onLogout: () => void }) {
           ))}
         {page === 'models' && <Models filters={filters} />}
         {page === 'tools' && <Tools filters={filters} />}
-        {page === 'projects' && <Projects filters={filters} />}
+        {page === 'projects' &&
+          (route.id ? (
+            <ProjectDetail name={route.id} filters={filters} onBack={() => go('projects')} />
+          ) : (
+            <Projects filters={filters} onOpen={(p) => go('projects', p)} />
+          ))}
         {page === 'work' && <Work filters={filters} />}
         {page === 'sessions' && <Sessions filters={filters} />}
         {page === 'insights' && <Insights filters={filters} />}

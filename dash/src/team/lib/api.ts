@@ -421,6 +421,29 @@ export async function getProjects(x: Filters): Promise<ProjectRow[]> {
   return (await request<{ projects?: ProjectRow[] }>('GET', '/api/team/projects', f(x))).projects ?? []
 }
 
+export type ProjectDetail = {
+  project: string
+  totals: Extras & { cost: number; input: number; output: number; cache_read: number; cache_write: number; calls: number; active_people: number; one_shot_rate: number | null }
+  daily: DailyRow[]
+  by_model: Breakdown[]
+  model_matrix: Array<{ model: string; category: string; cost: number; tokens: number; calls: number }>
+  by_category: Breakdown[]
+  by_provider: Breakdown[]
+  people: Array<{ id: string; name: string; team?: string | null; kind: string; cost: number; calls: number; top_model: string | null }>
+  insights: Insight[]
+  /** Present only when the server accepts session detail. */
+  sessions?: Array<SessionRow & { models: Array<{ model: string; cost: number; calls: number }> }>
+}
+export async function getProject(name: string, x: Filters): Promise<ProjectDetail> {
+  const r = await request<Partial<ProjectDetail>>('GET', `/api/team/projects/${encodeURIComponent(name)}`, f({ ...x, project: undefined }))
+  return {
+    ...(r as ProjectDetail),
+    totals: { ...EMPTY_EXTRAS, cost: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, calls: 0, active_people: 0, one_shot_rate: null, ...r.totals },
+    daily: r.daily ?? [], by_model: r.by_model ?? [], model_matrix: r.model_matrix ?? [], by_category: r.by_category ?? [],
+    by_provider: r.by_provider ?? [], people: r.people ?? [], insights: r.insights ?? [],
+  }
+}
+
 export async function getSessions(x: Filters): Promise<SessionRow[]> {
   return (await request<{ sessions?: SessionRow[] }>('GET', '/api/team/sessions', f(x))).sessions ?? []
 }

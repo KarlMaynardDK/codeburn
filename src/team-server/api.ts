@@ -335,6 +335,15 @@ export async function handleApi(ctx: ApiContext, req: IncomingMessage, res: Serv
   }
   if (path === '/api/team/models') return sendJson(res, 200, await rollup.models(store, filters))
   if (path === '/api/team/projects') return sendJson(res, 200, { projects: await rollup.projects(store, filters) })
+  const projectMatch = /^\/api\/team\/projects\/([^/]+)$/.exec(path)
+  if (projectMatch) {
+    let name: string
+    try { name = decodeURIComponent(projectMatch[1]!) } catch { return sendJson(res, 400, { error: 'invalid_project' }) }
+    const detail = await rollup.projectDetail(store, name, filters, { sessionDetail: config.accept_session_detail })
+    if (!detail) return sendJson(res, 404, { error: 'not_found' })
+    const { insights } = await computeInsights(store, { ...filters, project: name }, { includeFindings: false, includeCoaching: false })
+    return sendJson(res, 200, { ...detail, insights })
+  }
   if (path === '/api/team/tools') return sendJson(res, 200, await rollup.tools(store, filters))
   if (path === '/api/team/sessions') {
     if (!config.accept_session_detail) return sendJson(res, 404, { error: 'sessions_disabled' })

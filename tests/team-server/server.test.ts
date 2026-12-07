@@ -388,6 +388,17 @@ describe.each(BACKENDS)('team server (%s)', backend => {
       const projects = (await v.get(`/api/team/projects?from=${from}&to=${to}`)).json.projects
       expect(projects[0]).toMatchObject({ project: 'alpha', cost: 6, calls: 3, people: 2, top_person: 'Ann' })
 
+      const pd = (await v.get(`/api/team/projects/alpha?from=${from}&to=${to}`)).json
+      expect(pd).toMatchObject({ project: 'alpha', totals: { cost: 6, calls: 3, active_people: 2 } })
+      expect(pd.by_model.reduce((s: number, m: any) => s + m.cost, 0)).toBeCloseTo(6)
+      expect(pd.model_matrix.length).toBeGreaterThan(0)
+      expect(pd.people.map((p: any) => p.name).sort()).toEqual(['Ann', 'Bob'])
+      expect(Array.isArray(pd.insights)).toBe(true)
+      expect(pd.tools).toHaveProperty('names')
+      // Session rows only appear when the server accepts session detail.
+      expect(pd.sessions).toBeUndefined()
+      expect((await v.get(`/api/team/projects/nope?from=${from}&to=${to}`)).status).toBe(404)
+
       const meta = (await v.get('/api/team/meta')).json
       expect(meta).toMatchObject({ org_name: '', detail_levels: ['summary'], accept_findings: false, viewer: { name: 'Boss' }, teams: ['core', 'web'] })
       expect(meta.people.map((p: any) => p.name).sort()).toEqual(['Ann', 'Bob'])

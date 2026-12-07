@@ -68,7 +68,7 @@ function Evidence({ table }: { table: EvidenceTable }) {
   )
 }
 
-function InsightCard({ insight: i }: { insight: Insight }) {
+export function InsightCard({ insight: i }: { insight: Insight }) {
   return (
     <div
       className={cn(
