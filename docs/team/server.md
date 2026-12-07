@@ -739,7 +739,12 @@ How it works:
   no retry / edit prompts, and is null until a client sends turn outcomes. `tools` returns MCP tools, skills and
   subagent types with the spend of the calls that used each one (a call that used two counts toward both). `work`
   returns repos and PRs from git attribution, with each session's total spend, and is 404 without
-  `accept_session_detail`. `outcomes` returns the productivity measures described below; it always answers, with
+  `accept_session_detail`. `projects/:name` returns one project in depth (404 when it has no usage in the period): totals,
+  a daily trend, models (plus a model-by-category matrix), people, the MCP tools, skills and subagent types used, and the
+  insights computed for that project alone (no coaching rules or findings, which are per person). When
+  `accept_session_detail` is on it also lists the project's recent sessions (up to 500), each with the models it used,
+  costliest first. It takes the same `from`, `to`, `team` and `person` filters and role scoping as the other routes,
+  and a project a member hid shows only as `unknown`. `outcomes` returns the productivity measures described below; it always answers, with
   `attribution: false` and no landed-work figures when `accept_session_detail` is off.
 
 ## Outcomes
