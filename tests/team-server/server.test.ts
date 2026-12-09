@@ -378,6 +378,8 @@ describe.each(BACKENDS)('team server (%s)', backend => {
       expect(det.by_project).toEqual([{ name: 'alpha', cost: 4, tokens: 485, calls: 2 }, { name: 'beta', cost: 0.5, tokens: 11, calls: 1 }])
       expect(det.by_category.map((c: any) => c.name).sort()).toEqual(['coding', 'debugging'])
       expect(det.by_provider).toHaveLength(2)
+      // The prompt-prefix estimate needs session detail, which this server does not accept.
+      expect(det.prompt_prefix).toBeUndefined()
       expect((await v.get('/api/team/people/p_missing')).status).toBe(404)
 
       const models = (await v.get(`/api/team/models?from=${from}&to=${to}`)).json
@@ -440,6 +442,44 @@ describe.each(BACKENDS)('team server (%s)', backend => {
       }
       const v = await viewerClient(t)
       expect((await v.get('/api/team/insights')).json.insights).toEqual([])
+    })
+
+    it('estimates system prompt + tools from the first call of each warm, non-subagent session', async () => {
+      t = await startServer(backend, { accept_session_detail: true })
+      const ann = await enrollPerson(t, 'Ann')
+      const at = hoursAgo(2)
+      const trace = (n: number) => String(n).repeat(32)
+      const items = [20_000, 22_000, 24_000, 26_000].flatMap((read, n) => [
+        span({ id: `f${n}`, trace: trace(n + 1), at, input: 100, cacheRead: read, cacheWrite: 5000 }),
+        // A later call in the same session carries the conversation too: never the estimate.
+        span({ id: `l${n}`, trace: trace(n + 1), at: at + 60_000, input: 100, cacheRead: 90_000 }),
+      ])
+      items.push(span({ id: 'cold', trace: trace(5), at, input: 100, cacheRead: 0, cacheWrite: 30_000 }))
+      // A provider that sends one total per run is not counted.
+      for (const n of [7, 8, 9]) items.push(span({ id: `run${n}`, trace: trace(n), at, provider: 'paperclip', cacheRead: 1_500_000 }))
+      items.push(span({ id: 'sub', trace: trace(6), at, input: 100, cacheRead: 1000, attrs: [s('ai.session_role', 'child'), s('ai.work_unit_id', 'wu'), s('ai.lineage_evidence', 'provider')] }))
+      expect((await send(t, ann.cred, items, 'sessions')).status).toBe(200)
+
+      const v = await viewerClient(t)
+      const day = dayStr(at)
+      const pp = (await v.get(`/api/team/people/${ann.person.id}?from=${day}&to=${day}`)).json.prompt_prefix
+      expect(pp.current).toEqual([{ provider: 'claude', month: day.slice(0, 7), prefix_tokens: 23_000, starting_context_tokens: 28_100 }])
+      expect(pp.months).toEqual([{ provider: 'claude', month: day.slice(0, 7), sessions: 5, warm_sessions: 4, prefix_tokens: 23_000, starting_context_tokens: 28_100 }])
+      // The trend reaches back 12 months whatever the page's own window is.
+      expect(pp.from.slice(8)).toBe('01')
+      expect(pp.from <= day).toBe(true)
+    })
+
+    it('leaves a month without enough warm sessions unestimated', async () => {
+      t = await startServer(backend, { accept_session_detail: true })
+      const ann = await enrollPerson(t, 'Ann')
+      const at = hoursAgo(2)
+      await send(t, ann.cred, [span({ id: 'a', trace: 'a'.repeat(32), at, cacheRead: 20_000 }), span({ id: 'b', trace: 'b'.repeat(32), at, cacheRead: 20_000 })], 'sessions')
+      const v = await viewerClient(t)
+      const day = dayStr(at)
+      const pp = (await v.get(`/api/team/people/${ann.person.id}?from=${day}&to=${day}`)).json.prompt_prefix
+      expect(pp.current).toEqual([])
+      expect(pp.months[0]).toMatchObject({ warm_sessions: 2, prefix_tokens: null, starting_context_tokens: null })
     })
   })
 

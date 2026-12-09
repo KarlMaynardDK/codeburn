@@ -312,6 +312,17 @@ export type PersonDetail = {
   by_project: Breakdown[]
   by_category: Breakdown[]
   daily: DailyRow[]
+  /** Present only when the server accepts session detail. */
+  prompt_prefix?: PromptPrefix
+}
+export type PromptPrefixMonth = {
+  provider: string; month: string; sessions: number; warm_sessions: number
+  prefix_tokens: number | null; starting_context_tokens: number | null
+}
+export type PromptPrefix = {
+  from: string; to: string; min_sessions: number
+  current: Array<{ provider: string; month: string; prefix_tokens: number; starting_context_tokens: number }>
+  months: PromptPrefixMonth[]
 }
 export type MatrixCell = { model: string; category: string; cost: number; tokens: number; calls: number; people: number }
 export type ModelsData = { matrix: MatrixCell[]; by_model: Breakdown[] }
@@ -409,6 +420,7 @@ export async function getPerson(id: string, x: Filters): Promise<PersonDetail> {
     by_project: r.by_project ?? [],
     by_category: r.by_category ?? [],
     daily: r.daily ?? [],
+    ...(r.prompt_prefix ? { prompt_prefix: r.prompt_prefix } : {}),
   }
 }
 

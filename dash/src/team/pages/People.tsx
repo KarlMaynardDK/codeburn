@@ -7,6 +7,7 @@ import { fmtNum, fmtTokens, label, usd } from '@/lib/utils'
 import { getPeople, getPerson, type Breakdown, type Filters, type Meta, type PersonRow } from '../lib/api'
 import { PersonActions } from '../PersonActions'
 import { DailyChart, Spark } from '../DailyChart'
+import { PromptPrefixPanel } from '../PromptPrefix'
 import { Button, CsvButton, Empty, ErrorNote, LinesChangedNote, Loading, Panel, SyncPausedBadge, SyncPausedNote, TablePanel } from '../ui'
 import { OutcomesView } from './Outcomes'
 import { PersonInsights } from './Insights'
@@ -161,6 +162,7 @@ function Detail({ d }: { d: Awaited<ReturnType<typeof getPerson>> }) {
       <Panel title="Usage over time">
         <DailyChart daily={d.daily} unit="cost" />
       </Panel>
+      {d.prompt_prefix ? <PromptPrefixPanel data={d.prompt_prefix} /> : null}
       <div className="grid gap-4 lg:grid-cols-2">
         <Split title="By category" items={d.by_category} />
         <Split title="By model" items={d.by_model} useLabel />

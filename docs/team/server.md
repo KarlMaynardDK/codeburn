@@ -744,7 +744,14 @@ How it works:
   insights computed for that project alone (no coaching rules or findings, which are per person). When
   `accept_session_detail` is on it also lists the project's recent sessions (up to 500), each with the models it used,
   costliest first. It takes the same `from`, `to`, `team` and `person` filters and role scoping as the other routes,
-  and a project a member hid shows only as `unknown`. `outcomes` returns the productivity measures described below; it always answers, with
+  and a project a member hid shows only as `unknown`. With `accept_session_detail` on, `people/:id` also returns
+  `prompt_prefix`: an estimate of the person's system prompt + tool definitions, per provider and month over the 12
+  months ending at `to`. It is the median cache read on the first call of each session. A new session can only read from
+  the cache what an earlier session wrote, and that shared part is the system prompt and tools. `starting_context_tokens`
+  is the median of that first call's whole input, which adds project instructions, reminders and the first message.
+  Subagent sessions and sessions whose first call read nothing from the cache are left out. A month needs 3 such warm
+  sessions, or its figures are null. Only Claude Code is estimated: other tools send per-run totals or seldom report a
+  cache read. No client change is needed, because it uses the per-call tokens already sent. `outcomes` returns the productivity measures described below; it always answers, with
   `attribution: false` and no landed-work figures when `accept_session_detail` is off.
 
 ## Outcomes

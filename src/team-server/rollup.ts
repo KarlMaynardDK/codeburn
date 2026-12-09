@@ -186,16 +186,91 @@ export async function people(store: Store, f: Filters) {
     })
 }
 
-export async function personDetail(store: Store, id: string, f: Filters) {
+export async function personDetail(store: Store, id: string, f: Filters, opts: { sessionDetail?: boolean } = {}) {
   const list = await people(store, { ...f, person: id })
   const person = list[0]
   if (!person) return null
   const pf = { ...f, person: id }
-  const [byProvider, byModel, byProject, byCategory, d] = await Promise.all([
+  const [byProvider, byModel, byProject, byCategory, d, prefix] = await Promise.all([
     breakdown(store, pf, 'du.provider', true), breakdown(store, pf, 'du.model', true),
     breakdown(store, pf, 'du.project', true), breakdown(store, pf, 'du.category', true), daily(store, pf),
+    opts.sessionDetail ? promptPrefix(store, id, pf) : Promise.resolve(null),
   ])
-  return { person, by_provider: byProvider, by_model: byModel, by_project: byProject, by_category: byCategory, daily: d }
+  return {
+    person, by_provider: byProvider, by_model: byModel, by_project: byProject, by_category: byCategory, daily: d,
+    // Only when the server accepts session detail: the estimate needs each session's first call.
+    ...(prefix ? { prompt_prefix: prefix } : {}),
+  }
+}
+
+/** Fewest warm session starts a month needs before its median is shown. */
+export const PROMPT_PREFIX_MIN_SESSIONS = 3
+/**
+ * Providers the estimate is valid for: each span is one API call and the call reports the prompt-cache read.
+ * Others are left out: some send one total per run (paperclip: a "first call" of millions of tokens) and some
+ * rarely report a cache read at all (cursor), so their median would mean nothing.
+ */
+export const PROMPT_PREFIX_PROVIDERS: readonly string[] = ['claude']
+
+const median = (xs: number[]): number => {
+  const v = [...xs].sort((a, b) => a - b)
+  const m = v.length >> 1
+  return v.length % 2 ? v[m]! : Math.round((v[m - 1]! + v[m]!) / 2)
+}
+
+/**
+ * Estimated system prompt + tool definitions per month for one person, from session-level spans already stored.
+ *
+ * Method: the first call of a new session can only read from the prompt cache what an earlier session wrote,
+ * and the part identical across sessions is the system prompt plus tool definitions (with whatever user-level
+ * instructions sit before the conversation). So the first call's cache_read is that prefix. Sessions whose first
+ * call read nothing (cold cache) say nothing about it and are left out; subagent sessions start from a different
+ * prompt and are left out too, and only PROMPT_PREFIX_PROVIDERS count. `starting_context` is the first call's whole input (prefix + project instructions,
+ * reminders and the first message). Median per provider and month, over the 12 months ending at `f.to`; a month
+ * needs PROMPT_PREFIX_MIN_SESSIONS warm starts or its estimate is null.
+ */
+export async function promptPrefix(store: Store, personId: string, f: Filters) {
+  const toMonth = f.to.slice(0, 7)
+  const [y, m] = toMonth.split('-').map(Number) as [number, number]
+  const from = new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10)
+  const params: unknown[] = [personId, from, f.to, ...PROMPT_PREFIX_PROVIDERS]
+  let filter = ''
+  if (f.project) { filter = ' AND project = ?'; params.push(f.project) }
+  const rows = await store.all(
+    `SELECT provider, day, input, cache_read, cache_write FROM (
+       SELECT provider, day, input, cache_read, cache_write,
+              ROW_NUMBER() OVER (PARTITION BY trace_id ORDER BY ts, span_id) AS rn
+       FROM spans
+       WHERE person_id = ? AND detail_level = 'sessions' AND day >= ? AND day <= ?
+         AND provider IN (${PROMPT_PREFIX_PROVIDERS.map(() => '?').join(', ')})${filter}
+         AND (session_role IS NULL OR session_role <> 'child')
+     ) first WHERE rn = 1`, params)
+  type Bucket = { prefix: number[]; start: number[]; cold: number }
+  const buckets = new Map<string, Bucket>()
+  for (const r of rows) {
+    const key = `${r.provider}\u0000${String(r.day).slice(0, 7)}`
+    const b = buckets.get(key) ?? { prefix: [], start: [], cold: 0 }
+    buckets.set(key, b)
+    const read = n(r.cache_read)
+    if (read > 0) { b.prefix.push(read); b.start.push(read + n(r.input) + n(r.cache_write)) } else b.cold++
+  }
+  const months = [...buckets].map(([key, b]) => {
+    const [provider, month] = key.split('\u0000') as [string, string]
+    const enough = b.prefix.length >= PROMPT_PREFIX_MIN_SESSIONS
+    return {
+      provider, month, sessions: b.prefix.length + b.cold, warm_sessions: b.prefix.length,
+      prefix_tokens: enough ? median(b.prefix) : null,
+      starting_context_tokens: enough ? median(b.start) : null,
+    }
+  }).sort((a, b) => a.provider.localeCompare(b.provider) || a.month.localeCompare(b.month))
+  // Headline per provider: the latest month with an estimate.
+  const latest = new Map<string, (typeof months)[number]>()
+  for (const x of months) if (x.prefix_tokens !== null) latest.set(x.provider, x)
+  return {
+    from, to: f.to, min_sessions: PROMPT_PREFIX_MIN_SESSIONS,
+    current: [...latest.values()].map(x => ({ provider: x.provider, month: x.month, prefix_tokens: x.prefix_tokens!, starting_context_tokens: x.starting_context_tokens! })),
+    months,
+  }
 }
 
 export async function models(store: Store, f: Filters) {

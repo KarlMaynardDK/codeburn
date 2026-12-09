@@ -330,7 +330,7 @@ export async function handleApi(ctx: ApiContext, req: IncomingMessage, res: Serv
   if (personMatch) {
     if (viewer.role === 'member' && decodeURIComponent(personMatch[1]!) !== viewer.personId) return sendJson(res, 404, { error: 'not_found' })
     if (viewer.role === 'team_admin' && !(await personInScope(store, decodeURIComponent(personMatch[1]!), viewer))) return sendJson(res, 404, { error: 'not_found' })
-    const detail = await rollup.personDetail(store, decodeURIComponent(personMatch[1]!), filters)
+    const detail = await rollup.personDetail(store, decodeURIComponent(personMatch[1]!), filters, { sessionDetail: config.accept_session_detail })
     return detail ? sendJson(res, 200, detail) : sendJson(res, 404, { error: 'not_found' })
   }
   if (path === '/api/team/models') return sendJson(res, 200, await rollup.models(store, filters))
