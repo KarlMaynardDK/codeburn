@@ -198,7 +198,7 @@ export function projectFromProviderLabel(label: string | undefined): string | un
   return projectBasenameFromWorkingDirectory(`/${name}`)
 }
 
-const IDENTIFIER_SHAPE =/^[A-Za-z0-9][A-Za-z0-9._:+/@-]*$/
+const IDENTIFIER_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:+/@-]*$/
 
 function isPathUrlOrCredentialShaped(value: string): boolean {
   if (posix.isAbsolute(value) || win32.isAbsolute(value)) return true
