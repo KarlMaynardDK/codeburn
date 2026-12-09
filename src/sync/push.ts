@@ -335,6 +335,8 @@ export function collectUnsentCalls(projects: ProjectSummary[], now: number = Dat
             ...(session.memberId && opts?.members === 'only' ? { member: { id: session.memberId, name: session.agentName ?? session.memberId } } : {}),
             project: project.project,
             workingDirectory: session.workingDirectory,
+            // Paperclip runs have no cwd but carry the project (else company) name the user gave them in Paperclip.
+            ...(provider === 'paperclip' && !session.workingDirectory ? { projectLabel: project.project } : {}),
             category: turn.category,
             session: covered !== undefined ? { ...sessionContext, subscriptionCovered: covered } : sessionContext,
             ...(startsTurn ? { turn: { hasEdits: turn.hasEdits, retries: turn.retries } } : {}),

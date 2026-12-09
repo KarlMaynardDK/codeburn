@@ -16,7 +16,7 @@ export const CORE_SYNC_FIELD_MEANINGS: ReadonlyMap<string, string> = new Map([
   ['ai.output_tokens', 'tokens returned by the model'],
   ['ai.cost_usd', 'the cost of the call in US dollars'],
   ['ai.speed', 'the service tier of the call (standard, fast or flex)'],
-  ['ai.project', 'directory name of the project'],
+  ['ai.project', 'directory name of the project (for a Paperclip agent, the name of its Paperclip project, else its company)'],
   ['ai.tools', 'tools available to the model'],
   ['ai.cost_estimated', 'whether cost was estimated or billed'],
   ['ai.work_unit_id', 'internal task identifier (only when work matching is on)'],

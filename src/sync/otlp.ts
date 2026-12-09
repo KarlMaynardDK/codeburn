@@ -108,6 +108,12 @@ export interface CallWithSession {
   project?: string
   /** Exact provider-recorded cwd. Synthetic labels and storage paths are excluded upstream. */
   workingDirectory?: string
+  /**
+   * A user-chosen project name for providers that have no working directory (Paperclip agents run on a server).
+   * Used for ai.project only when there is no trusted cwd. Set by the caller per provider, never for labels that
+   * are derived from storage paths. Same safety rules as a directory name.
+   */
+  projectLabel?: string
   /** Session-level wire context (CB-3). Absent on callers that predate it. */
   session?: SessionWireContext
   /** Task category of the turn this call belongs to (ClassifiedTurn.category). Sent as ai.category. */
@@ -182,7 +188,17 @@ export function projectBasenameFromWorkingDirectory(workingDirectory: string | u
   return value
 }
 
-const IDENTIFIER_SHAPE = /^[A-Za-z0-9][A-Za-z0-9._:+/@-]*$/
+/**
+ * A provider-supplied project name (not a path) as an ai.project value. Held to the directory-name rules, and
+ * anything that carries a separator is refused rather than trimmed to its last segment.
+ */
+export function projectFromProviderLabel(label: string | undefined): string | undefined {
+  const name = label?.trim()
+  if (!name || /[\\/]/.test(name)) return undefined
+  return projectBasenameFromWorkingDirectory(`/${name}`)
+}
+
+const IDENTIFIER_SHAPE =/^[A-Za-z0-9][A-Za-z0-9._:+/@-]*$/
 
 function isPathUrlOrCredentialShaped(value: string): boolean {
   if (posix.isAbsolute(value) || win32.isAbsolute(value)) return true
@@ -393,7 +409,7 @@ export function buildOtlpPayload(calls: CallWithSession[], opts?: BuildOtlpOptio
 
   const summary = opts?.detailLevel === 'summary'
 
-  const spans: OtlpSpan[] = calls.map(({ call, sessionId, workingDirectory, session: fullSession, category, turn, modelSwitchTokens }) => {
+  const spans: OtlpSpan[] = calls.map(({ call, sessionId, workingDirectory, projectLabel, session: fullSession, category, turn, modelSwitchTokens }) => {
     // Summary level never sees session context at all.
     const session = summary ? undefined : fullSession
     const perCallEnrichment = summary ? [] : opts?.pluginEnrichment?.perCall.get(call.deduplicationKey) ?? []
@@ -409,7 +425,7 @@ export function buildOtlpPayload(calls: CallWithSession[], opts?: BuildOtlpOptio
 
     const provider = sanitizeProviderIdentifier(call.provider)
     const model = sanitizeModelIdentifier(call.model)
-    const project = projectBasenameFromWorkingDirectory(workingDirectory)
+    const project = projectBasenameFromWorkingDirectory(workingDirectory) ?? projectFromProviderLabel(projectLabel)
     const tools = summary ? [] : sanitizeToolIdentifiers(call.tools)
     const attributes: OtlpAttribute[] = [
       { key: 'ai.provider', value: { stringValue: provider } },

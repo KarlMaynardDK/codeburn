@@ -221,6 +221,19 @@ async function collect(projects: ProjectSummary[], plans?: PlanMap) {
 }
 
 describe('collectUnsentCalls session wire context', () => {
+  it('a Paperclip session with no cwd sends its project name; other providers never do', async () => {
+    const paperclip = makeSession({ sessionId: 'pc-1', turns: [{ assistantCalls: [makeCall({ provider: 'paperclip', deduplicationKey: 'pc:1' })], timestamp: '2026-07-10T10:00:00.000Z' }] })
+    const cursor = makeSession({ sessionId: 'cur-1', turns: [{ assistantCalls: [makeCall({ provider: 'cursor', deduplicationKey: 'cur:1' })], timestamp: '2026-07-10T10:00:00.000Z' }] })
+    const withCwd = makeSession({ sessionId: 'pc-2', workingDirectory: '/work/app', turns: [{ assistantCalls: [makeCall({ provider: 'paperclip', deduplicationKey: 'pc:2' })], timestamp: '2026-07-10T10:00:00.000Z' }] })
+    const { allCalls } = await collect([{ project: 'etrack.one', sessions: [paperclip, cursor, withCwd] }] as unknown as ProjectSummary[])
+    const by = (id: string) => allCalls.find(c => c.sessionId === id)!
+    expect(by('pc-1').projectLabel).toBe('etrack.one')
+    expect(by('cur-1').projectLabel).toBeUndefined()
+    expect(by('pc-2').projectLabel).toBeUndefined()
+    expect(buildOtlpPayload([by('pc-1')]).resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes)
+      .toContainEqual({ key: 'ai.project', value: { stringValue: 'etrack.one' } })
+  })
+
   it('root lineage: workUnitId is deriveTraceId of the session itself', async () => {
     const { allCalls } = await collect(makeProject([
       makeSession({ sessionId: 'root-1', lineage: { role: 'root', evidence: 'provider-recorded' } }),

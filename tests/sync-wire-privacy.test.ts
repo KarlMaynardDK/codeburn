@@ -98,6 +98,38 @@ describe('sync project privacy boundary', () => {
   })
 })
 
+describe('sync provider project label (no working directory)', () => {
+  function labelled(projectLabel: string | undefined, workingDirectory?: string): CallWithSession {
+    return { ...usage(workingDirectory), projectLabel }
+  }
+
+  it.each(['etrack.one', 'Karls Dev Team'])('sends a provider project name when there is no cwd: %s', name => {
+    expect(attributes(labelled(name))['ai.project']).toEqual({ stringValue: name })
+  })
+
+  it('prefers the working directory over the label', () => {
+    expect(attributes(labelled('etrack.one', '/work/widget'))['ai.project']).toEqual({ stringValue: 'widget' })
+  })
+
+  it.each([
+    undefined,
+    '',
+    '   ',
+    '/Users/alice/secret',
+    'C:\\Users\\alice\\secret',
+    'a/b',
+    'alice@example.com',
+    'api_key=synthetic-secret',
+    'x'.repeat(129),
+  ])('omits ai.project for an absent or unsafe label: %s', label => {
+    expect(attributes(labelled(label))['ai.project']).toBeUndefined()
+  })
+
+  it('never sends a label unless the caller set projectLabel', () => {
+    expect(attributes({ ...usage(undefined), project: 'etrack.one' })['ai.project']).toBeUndefined()
+  })
+})
+
 describe('sync identifier privacy boundary', () => {
   it('redacts unsafe provider/model strings, drops unsafe tools, and keeps useful identifiers', () => {
     const payload = buildOtlpPayload([usage('/workspace/widget', {
