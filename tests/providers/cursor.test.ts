@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { getAllProviders } from '../../src/providers/index.js'
-import { getCursorTimeFloor, createCursorProvider, clearCursorWorkspaceMapCache } from '../../src/providers/cursor.js'
+import { getCursorTimeFloor, createCursorProvider, clearCursorWorkspaceMapCache, workspaceFolderPath } from '../../src/providers/cursor.js'
 import { isSqliteAvailable } from '../../src/sqlite.js'
 import type { Provider } from '../../src/providers/types.js'
 
@@ -197,4 +197,27 @@ describe('cursor workspace mapping (composer.composerHeaders regression)', () =>
       expect(sources.map(s => s.project)).toContain('-home-user-legacy')
     },
   )
+})
+
+describe('workspaceFolderPath (provider-recorded working directory)', () => {
+  it.each([
+    ['file:///home/user/myapp', '/home/user/myapp'],
+    ['file:///home/user/my%20app/', '/home/user/my app'],
+    ['file:///d%3A/repos/codeburn', 'd:/repos/codeburn'],
+    ['file:///C:/Users/karl/proj', 'C:/Users/karl/proj'],
+    ['file://localhost/srv/app', '/srv/app'],
+  ])('turns %s into %s', (uri, expected) => {
+    expect(workspaceFolderPath(uri)).toBe(expected)
+  })
+
+  it.each([
+    'vscode-remote://wsl+Ubuntu/home/me/proj',
+    'ssh-remote+host/home/me/proj',
+    'file://fileserver/share/proj',
+    'file:///',
+    'file://%zz',
+    '',
+  ])('refuses %s, which names no local folder', uri => {
+    expect(workspaceFolderPath(uri)).toBeUndefined()
+  })
 })

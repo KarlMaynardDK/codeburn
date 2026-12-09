@@ -142,6 +142,24 @@ function sanitizeWorkspaceUri(uri: string): string {
   return path.replace(/\/+/g, '-')
 }
 
+/// The local folder a workspace URI names, for the provider-recorded working
+/// directory. Only plain local `file://` folders qualify: remote URIs
+/// (vscode-remote, ssh) and UNC hosts name no path on this machine. A Windows
+/// URI arrives as `file:///d%3A/repos/app`, so the drive's leading slash goes.
+export function workspaceFolderPath(uri: string): string | undefined {
+  if (!uri.startsWith('file://')) return undefined
+  let pathname: string
+  try {
+    const url = new URL(uri)
+    if (url.host && url.host !== 'localhost') return undefined
+    pathname = decodeURIComponent(url.pathname)
+  } catch {
+    return undefined
+  }
+  const path = /^\/[A-Za-z]:(\/|$)/.test(pathname) ? pathname.slice(1) : pathname
+  return path.length > 1 ? path.replace(/\/+$/, '') : undefined
+}
+
 let workspaceMapCache: WorkspaceMapping | null = null
 let workspaceMapCacheRoot: string | null = null
 
@@ -970,6 +988,9 @@ function createParser(
       // source) or denied (orphan source); `filterMode` says which.
       let composerFilter: Set<string> | null = null
       let filterMode: 'include' | 'exclude' = 'include'
+      // A workspace source's tag is its folder URI; the orphan and whole-DB
+      // sources have no folder and so no working directory.
+      const workingDirectory = workspaceTag === '__all__' || workspaceTag === ORPHAN_TAG ? undefined : workspaceFolderPath(workspaceTag)
       if (workspaceTag !== '__all__') {
         const wsMap = loadWorkspaceMap(getCursorWorkspaceStorageDir(dbPath))
         if (workspaceTag === ORPHAN_TAG) {
@@ -1036,7 +1057,7 @@ function createParser(
         }
         if (seenKeys.has(call.deduplicationKey)) continue
         seenKeys.add(call.deduplicationKey)
-        yield call
+        yield workingDirectory && !call.workingDirectory ? { ...call, workingDirectory } : call
       }
     },
   }
